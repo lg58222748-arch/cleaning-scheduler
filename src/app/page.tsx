@@ -8,6 +8,7 @@ import Calendar from "@/components/Calendar";
 import LoginPage from "@/components/LoginPage";
 import { DayInfoLine } from "@/components/DayMarks";
 import MemberFilterPanel from "@/components/MemberFilterPanel";
+import ReviewsTab from "@/components/ReviewsTab";
 import { getDayInfo } from "@/lib/koreanCalendar";
 
 // 동적 로딩 - 필요할 때만 로드
@@ -55,7 +56,7 @@ import { showAlert, showConfirm } from "@/lib/dialog";
 import { compareScheduleOrder } from "@/lib/scheduleOrder";
 import { ko } from "date-fns/locale";
 
-type TabMode = "calendar" | "manage" | "assign" | "members" | "sales" | "area";
+type TabMode = "calendar" | "manage" | "assign" | "members" | "sales" | "area" | "reviews";
 
 // 현장팀 추가 열람 허용 — "보는 사람 username" → 추가로 보이는 담당자 이름들.
 // 단방향: 이재준은 포장이사 일정까지 보이지만, 포장이사 계정에는 이재준 일정이 안 보임.
@@ -1018,6 +1019,8 @@ export default function Home() {
   const canAssign = role === "ceo" || role === "admin" || role === "scheduler" || role === "sales";
   const canManage = role === "ceo" || role === "admin" || role === "sales" || role === "field" || role === "scheduler";
   const canManageAdvanced = role === "ceo" || role === "admin";
+  // 후기 탭 (12/1) — 대표·관리자·일정관리자는 전부, 현장팀은 본인 팀만 (서버 /api/reviews 가 거름)
+  const canReviews = role === "ceo" || role === "admin" || role === "scheduler" || role === "field";
   const canApprovePending = role === "ceo" || role === "admin" || role === "scheduler";
 
   // Members — 낙관적 업데이트
@@ -1529,6 +1532,13 @@ export default function Home() {
           </div>
         )}
 
+        {/* 후기 탭 — 처음 열 때 불러옴 */}
+        {canReviews && (
+          <div className="h-full" style={{ display: activeTab === "reviews" ? "block" : "none" }}>
+            <ReviewsTab user={currentUser} active={activeTab === "reviews"} />
+          </div>
+        )}
+
         {/* 활동범위 탭 */}
         <div className="h-full overflow-hidden relative" style={{ display: activeTab === "area" ? "block" : "none" }}>
           <BranchMapSection allUsers={allUsers.filter(u => u.role === "field" || u.role === "scheduler").map(u => ({ id: u.id, name: u.name, role: u.role, address: u.address, branch: u.branch }))} isAdmin={role === "ceo" || role === "admin"} currentUserId={currentUser.id} />
@@ -1755,7 +1765,7 @@ export default function Home() {
           {canSales && (
             <button
               onClick={() => switchTab("sales")}
-              className={`flex flex-col items-center justify-center gap-0.5 w-16 h-full ${
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
                 activeTab === "sales" ? "text-blue-500" : "text-gray-400"
               }`}
             >
@@ -1770,7 +1780,7 @@ export default function Home() {
           {canAssign && (
             <button
               onClick={() => switchTab("assign")}
-              className={`flex flex-col items-center justify-center gap-0.5 w-16 h-full ${
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
                 activeTab === "assign" ? "text-blue-500" : "text-gray-400"
               }`}
             >
@@ -1784,7 +1794,7 @@ export default function Home() {
           {/* 달력 */}
           <button
             onClick={() => switchTab("calendar")}
-            className={`flex flex-col items-center justify-center gap-0.5 w-16 h-full ${
+            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
               activeTab === "calendar" ? "text-blue-500" : "text-gray-400"
             }`}
           >
@@ -1797,7 +1807,7 @@ export default function Home() {
           {/* 사용자 */}
           <button
             onClick={() => switchTab("members")}
-            className={`flex flex-col items-center justify-center gap-0.5 w-14 h-full ${
+            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
               activeTab === "members" ? "text-blue-500" : "text-gray-400"
             }`}
           >
@@ -1810,7 +1820,7 @@ export default function Home() {
           {/* 활동범위 */}
           <button
             onClick={() => switchTab("area")}
-            className={`flex flex-col items-center justify-center gap-0.5 w-14 h-full ${
+            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
               activeTab === "area" ? "text-blue-500" : "text-gray-400"
             }`}
           >
@@ -1821,11 +1831,26 @@ export default function Home() {
             <span className="text-[10px] font-medium">활동범위</span>
           </button>
 
+          {/* 후기 */}
+          {canReviews && (
+            <button
+              onClick={() => switchTab("reviews")}
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
+                activeTab === "reviews" ? "text-blue-500" : "text-gray-400"
+              }`}
+            >
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "reviews" ? 2.5 : 1.5} d="M11.48 3.5a.56.56 0 011.04 0l2.13 4.98a.56.56 0 00.47.34l5.38.43c.5.04.7.66.32.98l-4.1 3.51a.56.56 0 00-.18.56l1.25 5.26a.56.56 0 01-.84.61l-4.6-2.81a.56.56 0 00-.59 0l-4.6 2.81a.56.56 0 01-.84-.61l1.25-5.26a.56.56 0 00-.18-.56l-4.1-3.51a.56.56 0 01.32-.98l5.38-.43a.56.56 0 00.47-.34l2.13-4.98z" />
+              </svg>
+              <span className="text-[10px] font-medium">후기</span>
+            </button>
+          )}
+
           {/* 관리 */}
           {canManage && (
           <button
             onClick={() => switchTab("manage")}
-            className={`flex flex-col items-center justify-center gap-0.5 w-16 h-full ${
+            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
               activeTab === "manage" ? "text-blue-500" : "text-gray-400"
             }`}
           >
