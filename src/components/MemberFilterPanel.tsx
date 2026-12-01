@@ -128,7 +128,7 @@ export default function MemberFilterPanel({ allUsers, selectedMemberIds, setSele
     const members = sortByBranch(fieldUsers.filter((u) => teamOf(u) === t.key));
     return { ...t, members, visible: searching ? members.filter(matchesSearch) : members };
   }).filter((g) => g.visible.length > 0);
-  // 화면 배치: 인원 적은 팀(줄눈탄성·포장이사·기타)은 맨 위 한 줄에 나란히 → 스크롤 안 해도 바로 보임. 그 아래 청소팀
+  // 화면 배치: 청소팀 맨 위(사용자 요청), 그 아래 인원 적은 팀(줄눈탄성·포장이사·기타)을 한 줄에 나란히
   const cleaningGroup = groups.find((g) => g.key === "cleaning");
   const smallGroups = groups.filter((g) => g.key !== "cleaning");
 
@@ -257,9 +257,18 @@ export default function MemberFilterPanel({ allUsers, selectedMemberIds, setSele
         <p className="py-2 text-center text-xs text-gray-400">&quot;{query.trim()}&quot; 에 맞는 팀원이 없습니다</p>
       ) : (
         <>
-          {/* 줄눈탄성 · 포장이사 · 기타 — 인원이 적어서 맨 위 한 줄에 나란히 (이름 칸과 같은 너비로 줄 맞춤) */}
+          {/* 청소팀 — 맨 위 (팀 안에서는 예전처럼 지역별) */}
+          {cleaningGroup && (
+            <section>
+              {renderGroupTitle(cleaningGroup)}
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-0.5">
+                {cleaningGroup.visible.map(renderMember)}
+              </div>
+            </section>
+          )}
+          {/* 줄눈탄성 · 포장이사 · 기타 — 인원이 적어서 청소팀 아래 한 줄에 나란히 (이름 칸과 같은 너비로 줄 맞춤) */}
           {smallGroups.length > 0 && (
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-0.5">
+            <div className={`grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-0.5 ${cleaningGroup ? "mt-1 pt-1 border-t border-gray-100" : ""}`}>
               {smallGroups.map((g) => (
                 <section key={g.key} className="min-w-0">
                   {renderGroupTitle(g)}
@@ -267,15 +276,6 @@ export default function MemberFilterPanel({ allUsers, selectedMemberIds, setSele
                 </section>
               ))}
             </div>
-          )}
-          {/* 청소팀 — 사람이 많아서 그 아래에 넓게 (팀 안에서는 예전처럼 지역별) */}
-          {cleaningGroup && (
-            <section className={smallGroups.length > 0 ? "mt-1 pt-1 border-t border-gray-100" : ""}>
-              {renderGroupTitle(cleaningGroup)}
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-0.5">
-                {cleaningGroup.visible.map(renderMember)}
-              </div>
-            </section>
           )}
         </>
       )}
