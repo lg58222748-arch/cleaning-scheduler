@@ -90,7 +90,8 @@ function extractSalesNote(text: string): string {
   let content = m[1];
   content = content.split(/\n\s*[*※]/)[0];
   content = content.split(/────+/)[0];
-  content = content.split(/\n\s*확인\s*차원/)[0];
+  // 상담사 특이사항이 비어 있으면 바로 "확인 차원에서 1~5번까지 …" 안내문이 오는데, 그게 특이사항으로 들어가던 문제 → 맨 앞도 자름
+  content = content.split(/(?:^|\n)\s*확인\s*차원/)[0];
   return content.trim();
 }
 
@@ -160,6 +161,53 @@ function wishDateToISO(wish: string): string {
   return `${finalYear}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
+// 글 속에서 휴대폰 번호 찾기 — "010. 1234.5678" / "010 1234 5678" / "01012345678" → "010-1234-5678". 없으면 ""
+// (사파리 구버전에서도 되게 lookbehind 는 안 씀)
+function findPhone(text: string): string {
+  const m = (text || "").match(/(?:^|\D)(01[016789])[\s.\-]*(\d{3,4})[\s.\-]*(\d{4})(?!\d)/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : "";
+}
+
+// 전화번호만 들어 있는 값이면 "010-1234-5678" 모양으로 통일 — 설명이 붙어 있으면 그대로 둠
+function normalizePhone(v: string): string {
+  const s = (v || "").trim();
+  if (s && /^[\d\s.\-()]+$/.test(s)) {
+    const p = findPhone(s);
+    if (p) return p;
+  }
+  return s;
+}
+
+// 날짜처럼 생긴 글자가 있는지 — "1월3일", "1/3", "1.3", "2027-01-03"
+function hasDatePattern(v: string): boolean {
+  return /\d{1,2}\s*월\s*\d{1,2}/.test(v) || /(?:^|[^\d.])\d{1,2}[\/.\-]\d{1,2}(?![\d.])/.test(v) || /\d{4}-\d{1,2}-\d{1,2}/.test(v);
+}
+
+// 콜론 없이 "주소 동작구 상도로 …" 처럼 쓴 값이 진짜 주소처럼 생겼는지
+// — 안내 문장("주소 누락방지를 위해서 … 하고있습니다")은 제외
+function looksLikeAddress(v: string): boolean {
+  const s = (v || "").trim();
+  if (s.length < 4) return false;
+  if (/(?:습니다|세요|해요|어요|아요|게요|까요)[.!?~^]*$/.test(s)) return false; // 문장으로 끝나면 안내문
+  if (/누락|체크|작성|입금/.test(s)) return false; // 안내 문구에 나오는 낱말
+  return /[시도군구읍면동리로길]/.test(s) || /아파트|오피스텔|빌라|맨션|자이|푸르지오|래미안|힐스|센트럴|캐슬|파크|타워|\d+\s*동|\d+\s*호/.test(s);
+}
+
+// "홍길동", "홍길동입니다", "홍길동님" → "홍길동" (한글 2~4자 이름이 아니면 "")
+function cleanName(v: string): string {
+  const s = (v || "").trim().replace(/\s*(?:입니다|이에요|예요|님)[.!~^]*$/, "");
+  return /^[가-힣]{2,4}$/.test(s) ? s : "";
+}
+
+// 양식·예약금 안내에 원래 들어 있는 안내 문구 — 고객 답이 아님.
+// 예) "(오전: 7시~9시, 오후: 1시~3시 사이 방문 선택)" 의 '시' 를 주소로 읽어버리던 문제
+function isFormBoilerplate(line: string): boolean {
+  return /^[(（<]/.test(line)
+    || /방문\s*선택/.test(line)
+    || /^(?:안녕하세요|확인\s*차원|체크\s*사항|감사합니다|번거롭|보내주시면)/.test(line)
+    || /^1\s*번\s*[~∼\-]\s*5\s*번/.test(line);
+}
+
 // 유연한 필드 탐지 — 번호(1/2/3..) 위치가 다르거나 빠져도 라벨/내용 패턴으로 추출.
 // API·regex 양쪽에서 공유. seed 는 기존에 확보한 값이 있으면 덮어쓰지 않음.
 function detectFields(text: string, seed: { name?: string; phone?: string; addr?: string; wish?: string; note?: string } = {}) {
@@ -176,8 +224,9 @@ function detectFields(text: string, seed: { name?: string; phone?: string; addr?
     if (!name) { const m = line.match(/(?:^\d+[.)]\s*)?성함\s*[:：]\s*(.+)/); if (m && isRealContent(m[1])) name = m[1].trim(); }
     if (!phone) { const m = line.match(/(?:^\d+[.)]\s*)?(?:연락처|전화(?:번호)?)\s*[:：]\s*(.+)/); if (m && isRealContent(m[1])) phone = m[1].trim(); }
     if (!addr) { const m = line.match(/(?:^\d+[.)]\s*)?주소\s*[:：]\s*(.+)/); if (m && isRealContent(m[1])) addr = m[1].trim(); }
-    // 희망날짜/날짜 — 콜론 필수 (옵션 콜론이면 ":" 자체가 캡처돼버림)
-    if (!wish) { const m = line.match(/(?:^\d+[.)]\s*)?(?:[가-힣]*\s*)?희망날짜\s*[:：]\s*(.+)/); if (m && isRealContent(m[1])) wish = m[1].trim(); }
+    // 희망날짜 — 콜론 있으면 그대로, 콜론 없으면 날짜처럼 생긴 값일 때만 ("4)청소희망날짜 1월3일")
+    // (빈 칸 "4)청소희망날짜:" 는 isRealContent 가 걸러냄)
+    if (!wish) { const m = line.match(/(?:^\d+[.)]\s*)?(?:[가-힣]*\s*)?희망\s*날짜\s*([:：])?\s*(.+)/); if (m && isRealContent(m[2]) && (m[1] || hasDatePattern(m[2]))) wish = m[2].trim(); }
     if (!wish) {
       // "날짜 : ..." (희망 없이) — 특이사항 라인 제외
       if (!/특이사항/.test(line)) {
@@ -192,6 +241,24 @@ function detectFields(text: string, seed: { name?: string; phone?: string; addr?
         if (m && isRealContent(m[1]) && !/상담사/.test(m[1])) note = m[1].trim();
       }
     }
+    // 콜론 없이 라벨만 붙여 쓴 답 — "이름 홍길동", "주소 동작구 상도로 …", "번호 010. 1234.5678", "핸드폰: 010…"
+    // 줄 맨 앞 라벨만 보고, 값이 진짜 그 항목처럼 생겼을 때만 채움 (예약금 안내 "성함 주소 연락처만 …" 같은 문장 오인 방지)
+    const bare = line.match(/^(?:\d+[.)]\s*)?(성함|이름|성명|고객명|주소|연락처|전화번호|전화|핸드폰번호|휴대폰번호|핸드폰|휴대폰|폰번호|번호)(?:\s*[:：]\s*|\s+)(.+)$/);
+    if (bare) {
+      const key = bare[1], val = bare[2].trim();
+      if (/^(?:성함|이름|성명|고객명)$/.test(key)) {
+        const p = findPhone(val);
+        // "이름 홍길동 010-1234-5678" 처럼 한 줄에 번호까지 쓴 경우도 이름·번호 둘 다
+        const nm = cleanName(val) || (p ? cleanName(val.split(/\s+/)[0]) : "");
+        if (!name && nm) name = nm;
+        if (!phone && nm && p) phone = p;
+      } else if (key === "주소") {
+        if (!addr && looksLikeAddress(val)) addr = val.replace(/\s*(?:입니다|이에요|예요)[.!~^]*$/, "");
+      } else if (!phone) {
+        const p = findPhone(val);
+        if (p) phone = p;
+      }
+    }
   }
 
   // Phase 2: 라벨 없는 줄은 내용 패턴으로 분류 (번호만 있는 경우)
@@ -202,13 +269,24 @@ function detectFields(text: string, seed: { name?: string; phone?: string; addr?
     if (!body) continue;
     // body 가 구분선/공백/콜론만이면 스킵
     if (/^[:：\s─━\-=_]+$/.test(body)) continue;
-    // 이미 처리된 라벨 줄은 건너뜀
-    if (/^(성함|연락처|전화|주소|평수|견적|예\s*약|잔\s*금|상담사|고객|서비스\s*종류|희망날짜|날짜\s*[:：])/.test(body)) continue;
+    // 이미 처리된 라벨 줄은 건너뜀 ("이름 ○○○ / 번호 010…" 처럼 콜론 없는 라벨 줄도 1단계에서 읽음)
+    if (/^(성함|이름|성명|고객명|연락처|전화|번호|핸드폰|휴대폰|주소|평수|견적|예\s*약|잔\s*금|상담사|고객|서비스\s*종류|희망날짜|날짜\s*[:：])/.test(body)) continue;
+    // 날짜·특이사항 칸("4)줄눈시공 희망날짜: …")은 1단계에서 읽음 + 빈 칸 줄("…:") — '시공'의 '시' 를 주소로 읽던 문제
+    if (/희망\s*날짜|특이\s*사항/.test(body) || /[:：]$/.test(body)) continue;
+    // 양식 안내 문구 — "(오전: 7시~9시 … 방문 선택)", "체크사항 보내주시면" 등
+    if (isFormBoilerplate(body)) continue;
 
     // 전화번호 (010 으로 시작 10~11자리)
     const phoneClean = body.replace(/[-.\s]/g, "");
     if (!phone && /^01[016789]\d{7,8}$/.test(phoneClean)) {
       phone = phoneClean.replace(/(01[016789])(\d{3,4})(\d{4})/, "$1-$2-$3");
+      continue;
+    }
+    // "최유리 010-3333-4444" 처럼 이름+번호 한 줄 — 이름 끝 '리' 를 주소로 읽지 않게
+    const namePhoneLine = body.match(/^([가-힣]{2,4})\s+([\d\s.\-]+)$/);
+    if (namePhoneLine && findPhone(namePhoneLine[2])) {
+      if (!name) name = namePhoneLine[1];
+      if (!phone) phone = findPhone(namePhoneLine[2]);
       continue;
     }
     // 날짜 (N월N일, N/N, N.N, YYYY-MM-DD)
@@ -275,13 +353,79 @@ function detectFields(text: string, seed: { name?: string; phone?: string; addr?
       const isPhone = /^01[016789]\d{7,8}$/.test(phoneCheck);
       const isDate = /\d+\s*월\s*\d+/.test(nextRaw) || /^\d{1,2}[\/\.\-]\d{1,2}/.test(nextRaw) || /^\d{4}-\d{2}-\d{2}/.test(nextRaw);
       const looksLikeBuilding = /아파트|오피스텔|빌라|자이|푸르지오|래미안|힐스|센트럴|로얄|메르|관|\d+호$|\d+동\s*\d+호|[가-힣]+\s*\d+동|[가-힣]+\s*\d+호/.test(nextRaw);
-      if (!hasPrefix && !isPhone && !isDate && (looksLikeBuilding || /^[가-힣\d\s]+$/.test(nextRaw))) {
+      // 다음 줄이 다른 항목("번호 010…", "이름 …")이거나 번호가 들어 있거나 문장("…부탁드려요")이면 주소에 붙이지 않음
+      const isOtherField = /^(?:성함|이름|성명|고객명|주소|연락처|전화|번호|핸드폰|휴대폰|날짜|희망|특이|요청)/.test(nextRaw) || !!findPhone(nextRaw);
+      const isSentence = /(?:니다|요)[.!?~^ㅎㅋ]*$/.test(nextRaw);
+      if (!hasPrefix && !isPhone && !isDate && !isOtherField && !isSentence && !isFormBoilerplate(nextRaw) && (looksLikeBuilding || /^[가-힣\d\s]+$/.test(nextRaw))) {
         addr = addr + " " + nextRaw.trim();
       }
     }
   }
 
   return { name, phone, addr, wish, note };
+}
+
+// 예비(정규식) 파싱 — AI 파싱이 안 될 때 씀. 화면 상태는 안 건드리고 읽은 값만 돌려줌
+function regexExtract(t: string): { name: string; phone: string; addr: string; wish: string; note: string; salesNote: string } {
+  // 유연한 필드 탐지 (라벨 기반 → 내용 기반)
+  const detected = detectFields(t);
+  let { name, phone, addr, wish, note } = detected;
+  let salesNote = "";
+
+  // 상담사 특이사항은 여러 줄 가능 — 전체 텍스트에서 추출
+  const multiSales = extractSalesNote(t);
+  if (multiSales) salesNote = multiSales;
+
+  // 고객 특이사항도 여러 줄 가능 — detectFields 는 첫 줄만 잡으므로 보완
+  const multiNote = extractCustomerNote(t);
+  if (multiNote && multiNote.length > note.length) note = multiNote;
+
+  // 3차: "1. 이름" 처럼 번호+이름 패턴 (라벨 없음)
+  if (!name) {
+    for (const line of t.split("\n").map((l) => l.trim()).filter(Boolean)) {
+      const m1b = line.match(/^1[.)]\s*([가-힣]{2,4})\s*$/);
+      if (m1b) { name = m1b[1].trim(); break; }
+    }
+  }
+
+  // 4차: 양식 꼬리말(*) 이후의 자유형식 답변 — 번호 없이 이름/전화/날짜/주소 나열한 경우
+  const lines = t.split("\n").map((l) => l.trim()).filter(Boolean);
+  const freeLines: string[] = [];
+  let lastStarIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].startsWith("*")) { lastStarIdx = i; break; }
+  }
+  if (lastStarIdx >= 0) {
+    for (let i = lastStarIdx + 1; i < lines.length; i++) {
+      const l = lines[i].trim();
+      if (l) freeLines.push(l);
+    }
+  }
+  for (const line of freeLines) {
+    // 라벨 붙은 줄("이름 ○○○", "주소 …", "번호 010…")은 1단계에서 이미 읽음 → 특이사항으로 들어가지 않게
+    if (/^(?:\d+[.)]\s*)?(?:성함|이름|성명|고객명|주소|연락처|전화번호|전화|핸드폰번호|휴대폰번호|핸드폰|휴대폰|폰번호|번호)(?:\s*[:：]|\s+|$)/.test(line)) continue;
+    const stripped = line.replace(/[-.\s]/g, "");
+    if (!phone && /^01[016789]\d{7,8}$/.test(stripped)) { phone = stripped; continue; }
+    const namePhone = line.match(/^([가-힣]{2,4})\s+([\d\s.\-]+)$/);
+    if (namePhone && findPhone(namePhone[2])) {
+      if (!name) name = namePhone[1];
+      if (!phone) phone = findPhone(namePhone[2]);
+      continue;
+    }
+    if (!wish && (/^\d{1,2}[\.\/-]\d{1,2}$/.test(line) || /^\d{4}$/.test(line) || /\d+월\s*\d+일/.test(line) || /^\d{4}-\d{2}-\d{2}$/.test(line) || hasDatePattern(line))) { wish = line; continue; }
+    // 날짜 줄("1월3일 7~9시 부탁드립니다")의 '시' 를 주소로 읽지 않게
+    if (!addr && !hasDatePattern(line) && !isFormBoilerplate(line) && (/[시도군구읍면동리로길]/.test(line) || /아파트|오피스텔|빌라|맨션|자이|푸르지오|래미안|힐스|센트럴/.test(line))) { addr = line; continue; }
+    if (!name && /^[가-힣]{2,4}$/.test(line)) { name = line; continue; }
+    // 이미 이름·날짜·주소·전화로 쓴 줄은 특이사항 아님 — "1월3일 7~9시 부탁드립니다" / 이름 줄이 특이사항에 들어가던 문제
+    if (name && line === name) continue;
+    if (hasDatePattern(line)) continue;
+    if (addr && (addr.includes(line) || line.includes(addr))) continue;
+    const linePhone = findPhone(line);
+    if (linePhone && phone && linePhone.replace(/\D/g, "") === phone.replace(/\D/g, "")) continue;
+    if (!note) { note = line; }
+  }
+
+  return { name, phone: normalizePhone(phone), addr, wish, note, salesNote };
 }
 
 function makeFormSession(name: string): FormSession {
@@ -759,6 +903,8 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
     };
 
     // 1차: Claude API 시도
+    // AI 가 응답을 못 하면(모델 종료·과부하·네트워크) 예비 파싱으로 넘어가고, 직원이 꼭 확인하도록 안내를 띄움
+    let aiFailed = false;
     try {
       const res = await fetch("/api/parse", {
         method: "POST",
@@ -766,6 +912,7 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
         body: JSON.stringify({ text: textSnapshot }),
       });
       const data = await res.json();
+      if (!data.success) aiFailed = true;
       if (data.success) {
         // API 결과가 비어있는 필드는 내용 기반 탐지로 보완 (비표준 번호 포맷도 지원)
         let rName = data.name || "", rPhone = data.phone || "", rAddr = data.addr || "", rWish = data.date || "", rNote = data.note || "", rSalesNote = data.salesNote || "";
@@ -773,6 +920,8 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
           const detected = detectFields(textSnapshot, { name: rName, phone: rPhone, addr: rAddr, wish: rWish, note: rNote });
           rName = detected.name; rPhone = detected.phone; rAddr = detected.addr; rWish = detected.wish; rNote = detected.note;
         }
+        // "010. 1234.5678" 처럼 온 번호는 "010-1234-5678" 로 통일
+        rPhone = normalizePhone(rPhone);
         // 상담사 특이사항은 여러 줄일 수 있음 — 전체 텍스트에서 추출해서 더 긴 쪽 채택
         const fullSales = extractSalesNote(textSnapshot);
         if (fullSales && fullSales.length > rSalesNote.length) rSalesNote = fullSales;
@@ -820,17 +969,21 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
         finishSuccess();
         return;
       }
-    } catch {}
+    } catch { aiFailed = true; }
 
     // 2차: regex fallback
+    const aiNote = aiFailed ? "\n(AI 자동 인식이 안 돼서 기본 방식으로 읽었어요 — 내용 꼭 확인해주세요)" : "";
     const { ok, missing } = regexParse(textSnapshot);
     if (!ok) {
       const missingStr = missing.length > 0 ? `\n인식 실패 항목: ${missing.join(", ")}` : "";
-      finishError(`❌ 파싱 실패 — 주요 항목을 찾지 못했습니다${missingStr}\n형식 예) "1)이름" "2)주소" "3)연락처" "4)날짜" (또는 "1. 이름") 로 작성해주세요`);
+      finishError(`❌ 파싱 실패 — 주요 항목을 찾지 못했습니다${missingStr}\n형식 예) "1)이름" "2)주소" "3)연락처" "4)날짜" (또는 "1. 이름") 로 작성해주세요${aiNote}`);
     } else {
-      // 부분 성공: 누락 필드 경고 표시
+      // 부분 성공: 누락 필드 경고 표시 / 다 읽었어도 AI 가 안 됐으면 확인 안내
       if (missing.length > 0) {
-        setParseError(`⚠️ 일부 항목 누락: ${missing.join(", ")} — 예약확정 탭에서 직접 입력해주세요`);
+        setParseError(`⚠️ 일부 항목 누락: ${missing.join(", ")} — 예약확정 탭에서 직접 입력해주세요${aiNote}`);
+        setTimeout(() => setParseError(""), 12000);
+      } else if (aiFailed) {
+        setParseError(`⚠️ AI 자동 인식이 안 돼서 기본 방식으로 읽었어요 — 이름·주소·연락처·날짜 맞는지 한 번 확인해주세요`);
         setTimeout(() => setParseError(""), 12000);
       }
       finishSuccess();
@@ -840,59 +993,13 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
   function regexParse(textSnapshot?: string): { ok: boolean; missing: string[] } {
     const t = textSnapshot ?? customerText;
 
-    // 유연한 필드 탐지 (라벨 기반 → 내용 기반)
-    const detected = detectFields(t);
-    let { name, phone, addr, wish, note } = detected;
-    let salesNote = "";
-
-    // 상담사 특이사항은 여러 줄 가능 — 전체 텍스트에서 추출
-    const multiSales = extractSalesNote(t);
-    if (multiSales) salesNote = multiSales;
-
-    // 고객 특이사항도 여러 줄 가능 — detectFields 는 첫 줄만 잡으므로 보완
-    const multiNote = extractCustomerNote(t);
-    if (multiNote && multiNote.length > note.length) note = multiNote;
+    // 이름·연락처·주소·날짜·특이사항 읽기 (화면 밖 함수 — 아래 regexExtract)
+    const { name, phone, addr, wish, note, salesNote } = regexExtract(t);
 
     // 서비스/평수 추출
     const formData = extractFormData(t);
     const svcList: ServiceEntry[] = formData.services;
     const pyeongToUse = formData.pyeong || "";
-
-    // 3차: "1. 이름" 처럼 번호+이름 패턴 (라벨 없음)
-    if (!name) {
-      for (const line of t.split("\n").map((l) => l.trim()).filter(Boolean)) {
-        const m1b = line.match(/^1[.)]\s*([가-힣]{2,4})\s*$/);
-        if (m1b) { name = m1b[1].trim(); break; }
-      }
-    }
-
-    // 4차: 양식 꼬리말(*) 이후의 자유형식 답변 — 번호 없이 이름/전화/날짜/주소 나열한 경우
-    const lines = t.split("\n").map((l) => l.trim()).filter(Boolean);
-    const freeLines: string[] = [];
-    let lastStarIdx = -1;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].startsWith("*")) { lastStarIdx = i; break; }
-    }
-    if (lastStarIdx >= 0) {
-      for (let i = lastStarIdx + 1; i < lines.length; i++) {
-        const l = lines[i].trim();
-        if (l) freeLines.push(l);
-      }
-    }
-    for (const line of freeLines) {
-      const stripped = line.replace(/[-\s]/g, "");
-      if (!phone && /^01[016789]\d{7,8}$/.test(stripped)) { phone = stripped; continue; }
-      const namePhone = line.match(/^([가-힣]{2,4})\s+(01[016789][\d\-]{7,9})$/);
-      if (namePhone) {
-        if (!name) name = namePhone[1];
-        if (!phone) phone = namePhone[2].replace(/-/g, "");
-        continue;
-      }
-      if (!wish && (/^\d{1,2}[\.\/-]\d{1,2}$/.test(line) || /^\d{4}$/.test(line) || /\d+월\s*\d+일/.test(line) || /^\d{4}-\d{2}-\d{2}$/.test(line))) { wish = line; continue; }
-      if (!addr && (/[시도군구읍면동리로길]/.test(line) || /아파트|오피스텔|빌라|맨션|자이|푸르지오|래미안|힐스|센트럴/.test(line))) { addr = line; continue; }
-      if (!name && /^[가-힣]{2,4}$/.test(line)) { name = line; continue; }
-      if (!note) { note = line; }
-    }
 
     const missing: string[] = [];
     if (!name) missing.push("1)성함");
@@ -1501,7 +1608,7 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
             <button onClick={parseCustomer} disabled={parsing}
               className="mt-2 w-full py-3.5 rounded-xl text-sm font-bold text-white disabled:opacity-70 transition-colors"
               style={{ background: parseError ? (parseError.startsWith("⚠️") ? "#d97706" : "#dc2626") : parseDone ? "#00a35e" : "#1c1c1e" }}>
-              {parsing ? "🔄 AI 파싱 처리중..." : parseError ? (parseError.startsWith("⚠️") ? "⚠️ 일부 누락" : "❌ 파싱 실패") : parseDone ? "✅ 자동파싱 완료!" : "🤖 AI 자동 파싱"}
+              {parsing ? "🔄 AI 파싱 처리중..." : parseError ? (parseError.startsWith("⚠️") ? (parseError.includes("누락") ? "⚠️ 일부 누락" : "⚠️ 확인 필요") : "❌ 파싱 실패") : parseDone ? "✅ 자동파싱 완료!" : "🤖 AI 자동 파싱"}
             </button>
             {parseError && (
               <div className={`mt-2 p-2.5 border rounded-lg text-xs font-medium whitespace-pre-line ${
