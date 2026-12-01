@@ -640,18 +640,40 @@ export async function deleteSystemNotice(id: string): Promise<boolean> {
   return !error;
 }
 
-// 구버전 배포가 돌더라도 재생성 못하게, 모든 내일 일정에 대해
+// ===== 해피콜 리마인더 =====
+// 일정 2일 전(모레 일정) 오전 9시(크론)에 해피콜 알림. 2026-12-01 까지는 1일 전(내일 일정)이었음.
+// 내일 일정도 같이 보는 이유: 2일 전 9시 이후에 잡힌 일정(전체의 약 1할)도 예전처럼 1일 전엔 알림이 가게.
+// 한 일정당 알림은 한 번 — 이미 해피콜 알림이 있는 일정은 건너뜀(알림 보관 3일 > 2일이라 그 사이 안 지워짐).
+const HAPPY_CALL_DAYS_AHEAD = [1, 2];
+const WEEKDAY_KO = ["일", "월", "화", "수", "목", "금", "토"];
+
+// 한국 날짜 'YYYY-MM-DD' (오늘 + offset일). 서버(UTC)에서 몇 시에 돌든 한국 날짜 기준.
+function kstDateStr(offsetDays: number): string {
+  return new Date(Date.now() + 9 * 60 * 60 * 1000 + offsetDays * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// 해피콜 대상 일정 — 내일·모레, 휴지통(삭제) 일정 제외. 날짜·시간순.
+async function getHappyCallTargetSchedules(cols: string): Promise<Record<string, unknown>[]> {
+  const dates = HAPPY_CALL_DAYS_AHEAD.map(kstDateStr);
+  const { data } = await supabase.from("schedules").select(cols).in("date", dates).neq("status", "deleted")
+    .order("date").order("start_time");
+  return (data || []) as unknown as Record<string, unknown>[];
+}
+
+// 이 일정에 해피콜 알림(또는 마커)이 이미 있나 — 보내기 직전에 일정마다 확인
+// (한꺼번에 미리 조회하면 크론이 겹쳐 돌 때 같은 알림이 두 번 나갈 수 있어서 일부러 하나씩)
+async function hasHappyCallReminder(scheduleId: string): Promise<boolean> {
+  const { data } = await supabase.from("notifications").select("id").eq("type", "happy_call_reminder").eq("schedule_id", scheduleId).limit(1);
+  return !!data && data.length > 0;
+}
+
+// 구버전 배포가 돌더라도 재생성 못하게, 해피콜 대상 일정(내일·모레)에 대해
 // 푸시 없이 happy_call_reminder 마커만 미리 생성 (이미 있으면 스킵)
 export async function prefillHappyCallMarkers(): Promise<number> {
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowStr = tomorrow.toISOString().split("T")[0];
-  const { data: tomorrowSchedules } = await supabase.from("schedules").select("id").eq("date", tomorrowStr);
-  if (!tomorrowSchedules) return 0;
+  const targets = await getHappyCallTargetSchedules("id");
   let created = 0;
-  for (const s of tomorrowSchedules) {
-    const { data: existing } = await supabase.from("notifications").select("id").eq("type", "happy_call_reminder").eq("schedule_id", String(s.id));
-    if (!existing || existing.length === 0) {
+  for (const s of targets) {
+    if (!(await hasHappyCallReminder(String(s.id)))) {
       await supabase.from("notifications").insert({
         type: "happy_call_reminder",
         title: "해피콜 요청",
@@ -693,17 +715,21 @@ function extractCustomerFromTitle(title: string): string {
   return "";
 }
 
-export async function checkHappyCallReminders(): Promise<Notification[]> {
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowStr = tomorrow.toISOString().split("T")[0];
+// 'YYYY-MM-DD' → '모레(12/3 목)' / '내일(12/2 수)'
+function happyCallDayLabel(date: string): string {
+  const [, m, d] = date.split("-").map(Number);
+  const weekday = WEEKDAY_KO[new Date(`${date}T00:00:00Z`).getUTCDay()] || "";
+  const rel = date === kstDateStr(1) ? "내일" : date === kstDateStr(2) ? "모레" : "";
+  return `${rel}(${m}/${d}${weekday ? " " + weekday : ""})`;
+}
 
-  const { data: tomorrowSchedules } = await supabase.from("schedules").select("*").eq("date", tomorrowStr);
+export async function checkHappyCallReminders(): Promise<Notification[]> {
+  const targets = await getHappyCallTargetSchedules("*");
   const newReminders: Notification[] = [];
 
-  for (const s of tomorrowSchedules || []) {
-    const { data: existing } = await supabase.from("notifications").select("id").eq("type", "happy_call_reminder").eq("schedule_id", String(s.id));
-    if (!existing || existing.length === 0) {
+  // 날짜순(내일 → 모레)이라 급한 내일 일정이 먼저 나감
+  for (const s of targets) {
+    if (!(await hasHappyCallReminder(String(s.id)))) {
       // 담당자(현장팀장)도 푸시 받게 — '미배정' 제외
       const memberName = s.member_name ? String(s.member_name).trim() : "";
       const targetNames = memberName && memberName !== "미배정" ? [memberName] : undefined;
@@ -718,7 +744,7 @@ export async function checkHappyCallReminders(): Promise<Notification[]> {
       const n = await addNotification(
         "happy_call_reminder",
         "해피콜 요청",
-        `내일 ${s.start_time} "${s.title}" 일정 — ${customerPart}에게 해피콜을 진행해주세요.${memberPart}`,
+        `${happyCallDayLabel(String(s.date))} ${s.start_time} "${s.title}" 일정 — ${customerPart}에게 해피콜을 진행해주세요.${memberPart}`,
         String(s.id),
         targetNames,
         ["ceo", "admin", "scheduler"]

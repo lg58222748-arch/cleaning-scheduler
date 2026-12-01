@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { checkHappyCallReminders, purgeOldNotifications } from "@/lib/store";
 
 // Vercel Cron 전용: 매일 UTC 00:00 = 한국시간 오전 9시 1회 실행
+// 모레(2일 후) 일정 해피콜 알림 + 내일 일정 중 아직 못 받은 것(늦게 잡힌 일정) — checkHappyCallReminders 참고
 // cron 헤더 검증으로 외부 임의 호출 차단
 export async function GET(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
