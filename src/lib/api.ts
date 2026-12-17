@@ -29,9 +29,9 @@ async function safeJson<T>(url: string, fallback: T, options?: RequestInit): Pro
 
 // 배경 새로고침용 — 실패하면 null. 호출부는 null 이면 기존 화면 데이터를 그대로 둔다.
 // (빈 배열 fallback 으로 덮어쓰면 네트워크가 잠깐 끊길 때 목록이 통째로 사라졌다 돌아오는 깜빡임 발생)
-async function safeJsonOrNull<T>(url: string): Promise<T | null> {
+async function safeJsonOrNull<T>(url: string, options?: RequestInit): Promise<T | null> {
   try {
-    const res = await safeFetch(url);
+    const res = await safeFetch(url, options);
     return (await res.json()) as T;
   } catch {
     return null;
@@ -46,8 +46,9 @@ export function fetchSwapRequestsOrNull() {
 export function fetchNotificationsOrNull() {
   return safeJsonOrNull<{ notifications: import("@/types").Notification[]; unreadCount: number }>(BASE + "/api/notifications");
 }
-export function fetchUsersOrNull() {
-  return safeJsonOrNull<{ users: import("@/types").User[]; pendingUsers: import("@/types").User[] }>(BASE + "/api/users");
+// fresh = true: 브라우저에 잠깐(10초~1분) 저장된 응답을 건너뛰고 새로 받음 — 탈퇴·복원 직후 옛 목록이 되돌아오지 않게.
+export function fetchUsersOrNull(fresh = false) {
+  return safeJsonOrNull<{ users: import("@/types").User[]; pendingUsers: import("@/types").User[] }>(BASE + "/api/users", fresh ? { cache: "reload" } : undefined);
 }
 
 // Members
@@ -472,6 +473,38 @@ export async function updateUserInfoApi(userId: string, data: { address?: string
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action: "updateInfo", userId, ...data }),
   });
+}
+
+// 대표·관리자 전용 계정 작업 (actorId = 요청하는 본인 계정 id — 서버가 권한 확인). 성공하면 {}, 실패하면 { error }.
+async function managerUserAction(body: Record<string, unknown>): Promise<{ error?: string; users?: import("@/types").User[] }> {
+  try {
+    const res = await fetch(`${BASE}/api/users`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.error) return { error: result.error || `오류가 발생했습니다. (${res.status})` };
+    return result;
+  } catch {
+    return { error: "서버 연결에 실패했습니다. 인터넷 연결을 확인해주세요." };
+  }
+}
+
+// 탈퇴 처리된 계정 목록. 실패하면 null — 호출부는 기존 목록을 그대로 둔다.
+export async function fetchWithdrawnUsersApi(actorId: string): Promise<import("@/types").User[] | null> {
+  const result = await managerUserAction({ action: "listWithdrawn", actorId });
+  return !result.error && Array.isArray(result.users) ? result.users : null;
+}
+
+// 탈퇴 처리된 계정 복원 (역할·정보는 탈퇴 전 그대로)
+export async function restoreUserApi(actorId: string, userId: string): Promise<{ error?: string }> {
+  return managerUserAction({ action: "restore", actorId, userId });
+}
+
+// 비밀번호·주민번호 수정 (신상정보 창)
+export async function adminEditUserApi(actorId: string, userId: string, data: { password?: string; residentNumber?: string }): Promise<{ error?: string }> {
+  return managerUserAction({ action: "adminEdit", actorId, userId, ...data });
 }
 
 // Checklist

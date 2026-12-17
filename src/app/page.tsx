@@ -9,6 +9,7 @@ import LoginPage from "@/components/LoginPage";
 import { DayInfoLine } from "@/components/DayMarks";
 import MemberFilterPanel from "@/components/MemberFilterPanel";
 import ReviewsTab from "@/components/ReviewsTab";
+import EditableInfoRow from "@/components/EditableInfoRow";
 import { getDayInfo } from "@/lib/koreanCalendar";
 
 // 동적 로딩 - 필요할 때만 로드
@@ -50,6 +51,9 @@ import {
   changeUserRoleApi,
   deleteUserApi,
   updateUserInfoApi,
+  fetchWithdrawnUsersApi,
+  restoreUserApi,
+  adminEditUserApi,
 } from "@/lib/api";
 import { format, startOfMonth, endOfMonth, addMonths, subMonths } from "date-fns";
 import { showAlert, showConfirm } from "@/lib/dialog";
@@ -233,6 +237,8 @@ export default function Home() {
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [allUsers, setAllUsers] = useState<User[]>([]);
   const [pendingUsers, setPendingUsers] = useState<User[]>([]);
+  // 탈퇴 처리된 계정 (완전 삭제 아님 — 복원 가능). 대표·관리자만, 사용자 탭을 열 때 받아 옴.
+  const [withdrawnUsers, setWithdrawnUsers] = useState<User[]>([]);
   const [userOrder, setUserOrder] = useState<string[]>(() => {
     if (typeof window === "undefined") return [];
     try { const s = localStorage.getItem("userOrder"); return s ? JSON.parse(s) : []; } catch { return []; }
@@ -362,6 +368,29 @@ export default function Home() {
     ]);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadDataRef.current = loadData; }, [loadData]);
+
+  // 탈퇴 처리된 계정 목록 — 대표·관리자가 사용자 탭을 열 때, 그리고 탈퇴·복원 직후에 받는다.
+  // (모든 폰이 받는 /api/users 목록에는 넣지 않음 — 탈퇴한 사람의 정보가 전 직원 폰으로 나가지 않게)
+  const loadWithdrawnUsers = useCallback(() => {
+    const me = currentUserRef.current;
+    if (!me || (me.role !== "ceo" && me.role !== "admin")) return;
+    fetchWithdrawnUsersApi(me.id).then((list) => {
+      if (list) setWithdrawnUsers((prev) => (sameJson(prev, list) ? prev : list));
+    });
+  }, []);
+  // 탈퇴·복원 직후: 승인된 사용자 목록 + 탈퇴 목록을 서버 기준으로 다시 맞춤 (저장된 옛 응답은 건너뜀)
+  const reloadUsersAfterStatusChange = useCallback(() => {
+    fetchUsersOrNull(true).then((u) => {
+      if (!u) return;
+      setAllUsers((prev) => (sameJson(prev, u.users) ? prev : u.users));
+      setPendingUsers((prev) => (sameJson(prev, u.pendingUsers) ? prev : u.pendingUsers));
+    });
+    loadWithdrawnUsers();
+  }, [loadWithdrawnUsers]);
+  const myUserId = currentUser?.id;
+  useEffect(() => {
+    if (activeTab === "members" && myUserId) loadWithdrawnUsers();
+  }, [activeTab, myUserId, loadWithdrawnUsers]);
 
   // 필터 상태: 로그인한 사용자별로 localStorage 분리
   useEffect(() => {
@@ -1453,7 +1482,7 @@ export default function Home() {
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
             </button>
             {/* Logout */}
-            <button onClick={() => { localStorage.removeItem("currentUser"); setCurrentUser(null); }} className="p-1.5 text-gray-400 active:bg-red-50 rounded-lg">
+            <button onClick={() => { localStorage.removeItem("currentUser"); setCurrentUser(null); setWithdrawnUsers([]); }} className="p-1.5 text-gray-400 active:bg-red-50 rounded-lg">
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
             </button>
           </div>
@@ -1550,7 +1579,7 @@ export default function Home() {
             {(() => {
               const roleLabels: Record<string, string> = { ceo: "대표", admin: "관리자", scheduler: "일정관리자", sales: "영업팀", field: "현장팀", pending: "대기" };
               const roleColors: Record<string, string> = { ceo: "bg-purple-100 text-purple-700", admin: "bg-purple-100 text-purple-700", scheduler: "bg-blue-100 text-blue-700", sales: "bg-green-100 text-green-700", field: "bg-orange-100 text-orange-700", pending: "bg-gray-100 text-gray-500" };
-              const groupColors: Record<string, string> = { self: "border-blue-200 bg-blue-50/50", ceo: "border-purple-200 bg-purple-50/30", admin: "border-purple-200 bg-purple-50/30", scheduler: "border-blue-200 bg-blue-50/30", sales: "border-green-200 bg-green-50/30", field: "border-orange-200 bg-orange-50/30", pending: "border-orange-300 bg-orange-50/40" };
+              const groupColors: Record<string, string> = { self: "border-blue-200 bg-blue-50/50", ceo: "border-purple-200 bg-purple-50/30", admin: "border-purple-200 bg-purple-50/30", scheduler: "border-blue-200 bg-blue-50/30", sales: "border-green-200 bg-green-50/30", field: "border-orange-200 bg-orange-50/30", pending: "border-orange-300 bg-orange-50/40", withdrawn: "border-gray-200 bg-gray-50" };
 
               // 전체 사용자 → userOrder 로 정렬
               const sortedAll = [...allUsers].filter(u => u.username !== "admin").sort((a, b) => {
@@ -1579,10 +1608,52 @@ export default function Home() {
               if (fieldUsers.length > 0) groups.push({ key: "field", title: "현장팀", users: fieldUsers });
               // 대표/admin/일정관리자 는 가입 신청 대기 볼 수 있음
               if (canApprovePending) groups.push({ key: "pending", title: `가입 신청 대기${pendingUsers.length > 0 ? ` (${pendingUsers.length})` : ""}`, users: pendingUsers });
+              // 탈퇴 처리된 계정 — 대표·관리자만, 있을 때만 맨 아래에. 여기서 복원.
+              if (canManageAdvanced && withdrawnUsers.length > 0) groups.push({ key: "withdrawn", title: "탈퇴", users: withdrawnUsers });
 
               const allInSortedList = [...(me ? [me] : []), ...others, ...(canManageAdvanced ? pendingUsers : [])];
 
+              // 탈퇴 처리된 계정 카드 — 복원 버튼 + 신상정보
+              function renderWithdrawnCard(u: typeof sortedAll[0]) {
+                return (
+                  <div key={u.id} className="border border-gray-200 bg-white rounded-xl p-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 bg-gray-200 text-gray-500">{u.name[0]}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-sm font-medium text-gray-500">{u.name}</span>
+                          <span className="text-xs px-1.5 py-0.5 rounded-full bg-gray-200 text-gray-600">탈퇴</span>
+                          <span className={`text-xs px-1.5 py-0.5 rounded-full ${roleColors[u.role] || "bg-gray-100 text-gray-500"}`}>{roleLabels[u.role] || u.role}</span>
+                        </div>
+                        <div className="text-xs text-gray-400">{u.phone || "연락처 없음"}</div>
+                        {u.branch && <div className="text-xs text-gray-400">{u.branch}[관리점]</div>}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 mt-2 pt-2 border-t border-gray-100">
+                      <button onClick={async () => {
+                        if (!(await showConfirm(u.name + "님 계정을 복원할까요?\n\n역할·비밀번호·연락처는 탈퇴 전 그대로\n다시 사용할 수 있습니다."))) return;
+                        userReloadSuppressRef.current = Date.now() + 4000;
+                        setWithdrawnUsers(prev => prev.filter(x => x.id !== u.id));
+                        setAllUsers(prev => prev.some(x => x.id === u.id) ? prev : [...prev, { ...u, status: "approved" as const }]);
+                        const result = await restoreUserApi(currentUser!.id, u.id);
+                        if (result.error) {
+                          // 실패 — 화면을 원래대로 (탈퇴 목록에 다시)
+                          setAllUsers(prev => prev.filter(x => x.id !== u.id));
+                          setWithdrawnUsers(prev => prev.some(x => x.id === u.id) ? prev : [...prev, u]);
+                          showAlert("복원 실패: " + result.error);
+                        }
+                        reloadUsersAfterStatusChange();
+                      }} className="flex-1 py-2 bg-blue-500 text-white rounded-lg text-xs font-bold active:bg-blue-600">복원</button>
+                      <button onClick={() => openProfileUser(u)} className="p-1.5 active:bg-gray-100 rounded-lg border border-gray-200">
+                        <svg className="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
               function renderCard(u: typeof sortedAll[0]) {
+                if (u.status === "withdrawn") return renderWithdrawnCard(u);
                 const isMe = u.username === currentUser!.username;
                 return (
                   <div
@@ -1677,10 +1748,20 @@ export default function Home() {
                           <svg className="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
                         </button>
                         <button onClick={async () => {
-                          if (!(await showConfirm(u.name + "님을 탈퇴시키겠습니까?"))) return;
+                          // 탈퇴 = 완전 삭제가 아니라 '탈퇴 처리' — 계정 정보는 남고 아래 '탈퇴' 묶음에서 복원할 수 있음
+                          if (!(await showConfirm(u.name + "님을 탈퇴 처리할까요?\n\n계정 정보는 지워지지 않아요.\n사용자 탭 맨 아래 '탈퇴' 목록에서\n언제든 복원할 수 있습니다."))) return;
                           userReloadSuppressRef.current = Date.now() + 4000;
                           setAllUsers(prev => prev.filter(x => x.id !== u.id));
-                          deleteUserApi(u.id).then(() => loadData(undefined, true));
+                          setWithdrawnUsers(prev => prev.some(x => x.id === u.id) ? prev : [...prev, { ...u, status: "withdrawn" as const }]);
+                          deleteUserApi(u.id)
+                            .catch((err) => {
+                              // 실패 — 화면을 원래대로 (사용자 목록에 다시)
+                              console.error("[withdrawUser] 실패:", err);
+                              setWithdrawnUsers(prev => prev.filter(x => x.id !== u.id));
+                              setAllUsers(prev => prev.some(x => x.id === u.id) ? prev : [...prev, u]);
+                              showAlert("탈퇴 처리 실패. 다시 시도해주세요.");
+                            })
+                            .finally(() => reloadUsersAfterStatusChange());
                         }} className="p-1.5 active:bg-red-50 rounded-lg border border-gray-200">
                           <svg className="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
                         </button>
@@ -2122,6 +2203,43 @@ export default function Home() {
       {profileUser && (() => {
         const pu = profileUser;
         const canEdit = isAdmin && pu.username !== currentUser.username;
+        // 비밀번호·연락처·주민등록번호 수정은 대표·관리자만 (본인 계정 제외)
+        const canEditSecrets = canManageAdvanced && pu.username !== currentUser.username;
+        const applyUserPatch = (patch: Partial<User>) => {
+          userReloadSuppressRef.current = Date.now() + 4000;
+          setAllUsers(prev => prev.map(u => u.id === pu.id ? { ...u, ...patch } : u));
+          setWithdrawnUsers(prev => prev.map(u => u.id === pu.id ? { ...u, ...patch } : u));
+          setProfileUser(prev => (prev && prev.id === pu.id ? { ...prev, ...patch } : prev));
+        };
+        // 비밀번호 재설정 — 앱에 비밀번호 찾기가 없어서 잊었을 때·임시 비밀번호가 필요할 때 여기서 바꿔 줌
+        const savePassword = async (next: string) => {
+          if (next.length < 4 || /\s/.test(next)) { showAlert("비밀번호는 공백 없이 4자 이상이어야 합니다."); return; }
+          if (!(await showConfirm(pu.name + "님의 비밀번호를 바꿀까요?"))) return;
+          const result = await adminEditUserApi(currentUser.id, pu.id, { password: next });
+          if (result.error) { showAlert("비밀번호 변경 실패: " + result.error); return; }
+          applyUserPatch({ password: next });
+          showAlert(pu.name + "님의 비밀번호를 바꿨습니다.\n\n본인에게 새 비밀번호를 알려주고,\n로그아웃 후 새 비밀번호로\n다시 로그인하라고 전해주세요.");
+        };
+        const savePhone = async (next: string) => {
+          try {
+            await updateUserInfoApi(pu.id, { phone: next });
+          } catch {
+            showAlert("연락처 저장 실패. 다시 시도해주세요.");
+            return;
+          }
+          applyUserPatch({ phone: next });
+        };
+        const saveResidentNumber = async (next: string) => {
+          const result = await adminEditUserApi(currentUser.id, pu.id, { residentNumber: next });
+          if (result.error) { showAlert("주민등록번호 저장 실패: " + result.error); return; }
+          applyUserPatch({ residentNumber: next });
+        };
+        const infoRow = (label: string, value: string) => (
+          <div key={label} className="flex items-start gap-2">
+            <span className="text-xs text-gray-500 w-20 shrink-0">{label}</span>
+            <span className="text-sm text-gray-800">{value}</span>
+          </div>
+        );
         return (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center px-6" style={{ paddingTop: "var(--safe-top)", paddingBottom: "var(--safe-bottom)" }} onClick={(e) => { if (e.target === e.currentTarget) { setProfileUser(null); consumeHash(); } }}>
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm animate-[modalIn_0.15s_ease-out]">
@@ -2139,18 +2257,23 @@ export default function Home() {
                   <div className="text-xs text-gray-500">{pu.username}</div>
                 </div>
               </div>
-              {[
-                ["아이디", pu.username],
-                ["비밀번호", pu.password],
-                ["연락처", pu.phone],
-                ["관리점", pu.branch ? `${pu.branch}[관리점]` : ""],
-                ["주민등록번호", pu.residentNumber],
-              ].filter(([, v]) => v).map(([label, value]) => (
-                <div key={label} className="flex items-start gap-2">
-                  <span className="text-xs text-gray-500 w-20 shrink-0">{label}</span>
-                  <span className="text-sm text-gray-800">{value}</span>
-                </div>
-              ))}
+              {canEditSecrets ? (
+                <>
+                  {infoRow("아이디", pu.username)}
+                  <EditableInfoRow key={`pw:${pu.id}:${pu.password}`} label="비밀번호" value={pu.password} placeholder="새 비밀번호 (4자 이상)" selectOnFocus onSave={savePassword} />
+                  <EditableInfoRow key={`ph:${pu.id}:${pu.phone}`} label="연락처" value={pu.phone} placeholder="연락처 입력" inputMode="tel" onSave={savePhone} />
+                  {pu.branch && infoRow("관리점", `${pu.branch}[관리점]`)}
+                  <EditableInfoRow key={`rn:${pu.id}:${pu.residentNumber}`} label="주민등록번호" value={pu.residentNumber} placeholder="주민등록번호 입력" onSave={saveResidentNumber} />
+                </>
+              ) : (
+                ([
+                  ["아이디", pu.username],
+                  ["비밀번호", pu.password],
+                  ["연락처", pu.phone],
+                  ["관리점", pu.branch ? `${pu.branch}[관리점]` : ""],
+                  ["주민등록번호", pu.residentNumber],
+                ] as [string, string][]).filter(([, v]) => v).map(([label, value]) => infoRow(label, value))
+              )}
               {/* 사업자등록증 — Storage 경로면 다운로드 링크, 옛 파일명만이면 텍스트 */}
               {pu.businessLicenseFile && (
                 <div className="flex items-start gap-2">

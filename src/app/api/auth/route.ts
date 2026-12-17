@@ -18,6 +18,9 @@ export async function POST(req: NextRequest) {
       if (existing && existing.status === "rejected") {
         return Response.json({ error: "가입이 거절되었습니다. 관리자에게 문의하세요.", status: "rejected" }, { status: 403 });
       }
+      if (existing && existing.status === "withdrawn") {
+        return Response.json({ error: "탈퇴 처리된 계정입니다. 관리자에게 문의하세요.", status: "withdrawn" }, { status: 403 });
+      }
       return Response.json({ error: "등록되지 않은 아이디입니다." }, { status: 401 });
     }
     return Response.json(user);
@@ -27,6 +30,10 @@ export async function POST(req: NextRequest) {
     try {
       const existing = await getUserByUsername(body.username);
       if (existing) {
+        // 탈퇴 처리된 계정의 아이디 — 새로 가입하지 말고 관리자가 복원 (정보·지난 일정 연결이 그대로 살아남)
+        if (existing.status === "withdrawn") {
+          return Response.json({ error: "탈퇴 처리된 아이디입니다. 관리자에게 계정 복원을 요청해주세요." }, { status: 400 });
+        }
         return Response.json({ error: "이미 사용 중인 아이디입니다." }, { status: 400 });
       }
       const user = await registerUser({

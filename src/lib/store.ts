@@ -782,9 +782,11 @@ export async function getUser(id: string): Promise<User | undefined> {
   return data ? rowToUser(data) : undefined;
 }
 
+// 가입 신청 때 아이디 중복 확인용. 탈퇴 처리된 계정의 아이디도 '사용 중'으로 봄 —
+// 같은 아이디로 새로 가입하면 나중에 복원할 때 아이디가 겹쳐 로그인이 꼬임 (복귀는 복원으로).
 export async function getUserByUsername(username: string): Promise<User | undefined> {
   const lower = username.toLowerCase();
-  const { data } = await supabase.from("users").select("*").ilike("username", lower).in("status", ["approved", "pending"]).single();
+  const { data } = await supabase.from("users").select("*").ilike("username", lower).in("status", ["approved", "pending", "withdrawn"]).single();
   return data ? rowToUser(data) : undefined;
 }
 
@@ -856,14 +858,59 @@ export async function updateUserInfo(id: string, data: { address?: string; phone
   return !error;
 }
 
+// 탈퇴 = 완전 삭제가 아니라 '탈퇴 처리'(status = withdrawn). 계정 줄은 그대로 남아 복원할 수 있다.
+// (2026-12: 탈퇴시킨 팀장이 돌아왔는데 줄이 통째로 지워져 비밀번호·연락처·주민번호를 되살릴 원본이 없었음 — 되돌리지 말 것)
+// 옛 버전 앱이 보내는 action:"delete" 도 이 함수로 오므로, 앱 버전과 상관없이 승인된 계정은 지워지지 않는다.
+// 실제로 지우는 건 가입 신청 대기·거절 건뿐 — 조건을 DB 쿼리에 걸어, 조회가 실패해도 승인·탈퇴 계정은 못 지운다.
 export async function deleteUser(id: string): Promise<boolean> {
-  // 연결된 멤버도 삭제
-  const { data: user } = await supabase.from("users").select("username").eq("id", id).single();
-  if (user) {
-    await supabase.from("members").delete().eq("linked_username", String(user.username));
-  }
-  const { error } = await supabase.from("users").delete().eq("id", id);
+  const { data: withdrawn, error: softError } = await supabase.from("users").update({ status: "withdrawn" }).eq("id", id).eq("status", "approved").select("id");
+  if (softError) return false;
+  if (withdrawn && withdrawn.length > 0) return true;
+  const { error } = await supabase.from("users").delete().eq("id", id).in("status", ["pending", "rejected"]);
   return !error;
+}
+
+// 탈퇴 처리된 계정 목록 (대표·관리자 화면의 '탈퇴' 묶음)
+export async function getWithdrawnUsers(): Promise<User[]> {
+  const { data } = await supabase.from("users").select("*").eq("status", "withdrawn").order("name");
+  return (data || []).map(rowToUser);
+}
+
+// ilike 는 _ 와 % 를 '아무 글자'로 읽음 — 아이디를 글자 그대로 비교할 때 사용
+function likeExact(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
+// 탈퇴 처리된 계정 복원 — 역할·비밀번호·연락처 등은 탈퇴 전 그대로, 상태만 되돌린다.
+export async function restoreUser(id: string): Promise<{ ok: boolean; error?: string }> {
+  const { data: target } = await supabase.from("users").select("username, status").eq("id", id).maybeSingle();
+  if (!target) return { ok: false, error: "사용자를 찾을 수 없습니다" };
+  if (target.status !== "withdrawn") return { ok: false, error: "탈퇴 처리된 계정이 아닙니다" };
+  // 같은 아이디의 다른 계정이 살아 있으면 로그인이 둘 다 안 되므로 막음 (가입 단계에서 이미 막지만 한 번 더)
+  const { data: dup, error: dupError } = await supabase.from("users").select("id").ilike("username", likeExact(String(target.username))).in("status", ["approved", "pending"]).neq("id", id).limit(1);
+  if (dupError) return { ok: false, error: "복원 실패. 다시 시도해주세요." };
+  if (dup && dup.length > 0) return { ok: false, error: "같은 아이디로 가입한 다른 계정이 있어 복원할 수 없습니다" };
+  const { data, error } = await supabase.from("users").update({ status: "approved" }).eq("id", id).eq("status", "withdrawn").select("id");
+  if (error || !data || data.length === 0) return { ok: false, error: "복원 실패. 다시 시도해주세요." };
+  return { ok: true };
+}
+
+// 대표·관리자가 신상정보 창에서 고치는 비밀번호·주민번호.
+// 앱에 비밀번호 찾기가 없어서, 비밀번호를 잊었거나 임시 비밀번호가 필요할 때 이게 유일한 재설정 경로.
+export async function adminUpdateUser(id: string, data: { password?: string; residentNumber?: string }): Promise<boolean> {
+  const update: Record<string, unknown> = {};
+  if (data.password !== undefined) update.password = data.password;
+  if (data.residentNumber !== undefined) update.resident_number = data.residentNumber;
+  if (Object.keys(update).length === 0) return false;
+  const { data: rows, error } = await supabase.from("users").update(update).eq("id", id).select("id");
+  return !error && !!rows && rows.length > 0;
+}
+
+// 요청한 사람이 승인된 대표·관리자인지 (탈퇴 목록·복원·비밀번호 수정 권한 확인)
+export async function isManagerUser(id: string): Promise<boolean> {
+  if (!id) return false;
+  const { data } = await supabase.from("users").select("role, status").eq("id", id).maybeSingle();
+  return !!data && data.status === "approved" && (data.role === "ceo" || data.role === "admin");
 }
 
 export async function loginUser(username: string, password: string): Promise<User | null> {

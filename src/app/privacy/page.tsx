@@ -22,7 +22,7 @@ export default function PrivacyPage() {
       </ul>
 
       <h2 style={{ fontSize: 18, fontWeight: "bold", marginTop: 30 }}>3. 개인정보 보관 기간</h2>
-      <p>회원 탈퇴 시 즉시 삭제됩니다.</p>
+      <p>회원 탈퇴 시 계정은 탈퇴 처리되어 로그인과 서비스 이용이 중지됩니다. 다시 활동하게 될 때 복원할 수 있도록 가입 정보는 보관하며, 본인이 삭제를 요청하면 지체 없이 삭제합니다.</p>
 
       <h2 style={{ fontSize: 18, fontWeight: "bold", marginTop: 30 }}>4. 개인정보 제3자 제공</h2>
       <p>사용자의 동의 없이 제3자에게 제공하지 않습니다.</p>
@@ -31,7 +31,7 @@ export default function PrivacyPage() {
       <p>개인정보 관련 문의: 주식회사 새집느낌</p>
       <p>이메일: lg58222748@gmail.com</p>
 
-      <p style={{ marginTop: 40, color: "#999", fontSize: 13 }}>시행일: 2026년 4월 16일</p>
+      <p style={{ marginTop: 40, color: "#999", fontSize: 13 }}>시행일: 2026년 4월 16일 · 개정: 2026년 12월 17일</p>
     </div>
   );
 }

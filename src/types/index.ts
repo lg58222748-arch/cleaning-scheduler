@@ -71,7 +71,8 @@ export interface Comment {
 
 // ===== 회원/관리사 =====
 export type UserRole = "ceo" | "admin" | "scheduler" | "sales" | "field" | "pending";
-export type UserStatus = "pending" | "approved" | "rejected";
+// withdrawn = 탈퇴 처리. 완전 삭제가 아니라 계정 정보가 그대로 남아 사용자 탭 '탈퇴' 목록에서 복원할 수 있음.
+export type UserStatus = "pending" | "approved" | "rejected" | "withdrawn";
 
 export interface User {
   id: string;
