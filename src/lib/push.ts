@@ -107,8 +107,13 @@ async function sendFcmNotification(fcmToken: string, title: string, body: string
 // enabled=false 인 구독은 제외 (사용자가 알림 토글 OFF 한 경우)
 async function sendToSubs(subs: Array<{ id: string; endpoint: string; p256dh: string; auth: string; enabled?: boolean }>, title: string, message: string, tag?: string) {
   const payload = JSON.stringify({ title, body: message, tag: tag || "notification", url: "/" });
+  // 같은 기기(엔드포인트)가 구독 표에 여러 줄 들어 있어도 한 번만 보낸다.
+  // (2026-12-17 확인: 한 기기가 250줄 넘게 중복 등록된 계정이 있어 알림 하나에 같은 폰으로 수백 번씩 보내고 있었음)
+  const sentEndpoints = new Set<string>();
   for (const sub of subs) {
     if (sub.enabled === false) continue;
+    if (!sub.endpoint || sentEndpoints.has(sub.endpoint)) continue;
+    sentEndpoints.add(sub.endpoint);
     if (sub.endpoint?.startsWith("fcm:")) {
       const fcmToken = sub.endpoint.slice(4);
       await sendFcmNotification(fcmToken, title, message, tag);
@@ -127,9 +132,15 @@ async function sendToSubs(subs: Array<{ id: string; endpoint: string; p256dh: st
   }
 }
 
+// 전체 공지 — 지금 일하는(승인된) 계정의 기기에만 보낸다. 탈퇴 처리·삭제된 계정의 폰에는 보내지 않음.
 export async function sendPushToAll(title: string, message: string, tag?: string) {
   init();
-  const { data: subs } = await supabase.from("push_subscriptions").select("*");
+  const { data: activeUsers, error: usersError } = await supabase.from("users").select("id").eq("status", "approved");
+  const activeIds = (activeUsers || []).map(u => String(u.id));
+  let query = supabase.from("push_subscriptions").select("*");
+  // 계정 조회가 실패했거나 비어 보이면(장애) 예전처럼 전체 구독에 보냄 — 공지가 통째로 안 나가는 것보다 낫다.
+  if (!usersError && activeIds.length > 0) query = query.in("user_id", activeIds);
+  const { data: subs } = await query;
   console.log("[SendPush] 구독자:", subs?.length || 0);
   if (!subs || subs.length === 0) return;
   await sendToSubs(subs, title, message, tag);

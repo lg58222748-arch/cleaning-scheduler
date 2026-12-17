@@ -57,6 +57,7 @@ import {
 } from "@/lib/api";
 import { format, startOfMonth, endOfMonth, addMonths, subMonths } from "date-fns";
 import { showAlert, showConfirm } from "@/lib/dialog";
+import { useAccountGuard, requestAccountCheck, type RevokedReason } from "@/lib/useAccountGuard";
 import { compareScheduleOrder } from "@/lib/scheduleOrder";
 import { ko } from "date-fns/locale";
 
@@ -239,6 +240,8 @@ export default function Home() {
   const [pendingUsers, setPendingUsers] = useState<User[]>([]);
   // 탈퇴 처리된 계정 (완전 삭제 아님 — 복원 가능). 대표·관리자만, 사용자 탭을 열 때 받아 옴.
   const [withdrawnUsers, setWithdrawnUsers] = useState<User[]>([]);
+  // 탈퇴 처리·삭제된 계정이라 자동 로그아웃됐을 때 로그인 화면에 보여줄 안내
+  const [loginNotice, setLoginNotice] = useState("");
   const [userOrder, setUserOrder] = useState<string[]>(() => {
     if (typeof window === "undefined") return [];
     try { const s = localStorage.getItem("userOrder"); return s ? JSON.parse(s) : []; } catch { return []; }
@@ -308,7 +311,8 @@ export default function Home() {
     const { start, end } = scheduleRange(d);
     setMonthFetching(format(d, "yyyy-MM"));
     const saveCache = (key: string, value: unknown) => {
-      setTimeout(() => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 용량 초과 등 무시 */ } }, 0);
+      // 로그아웃된 뒤 늦게 도착한 응답은 폰에 저장하지 않음 (자동 로그아웃 때 지운 목록이 다시 채워지지 않게)
+      setTimeout(() => { if (!currentUserRef.current) return; try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 용량 초과 등 무시 */ } }, 0);
     };
     // 받은 결과를 지금 못 쓰면(배정·수정 직후 보호 구간 / 통신 실패) 버리지 않고 잠시 뒤 다시 받는다.
     // 예전엔 그냥 버려서, 수정 직후 달을 넘기면 그 달이 빈 달력으로 남는 일이 있었음.
@@ -391,6 +395,33 @@ export default function Home() {
   useEffect(() => {
     if (activeTab === "members" && myUserId) loadWithdrawnUsers();
   }, [activeTab, myUserId, loadWithdrawnUsers]);
+
+  // 탈퇴 처리·삭제된 계정으로 로그인돼 있던 폰 → 로그인 화면으로 내보냄.
+  // 서버가 그 계정에 대해 분명히 답했을 때만 불린다 (통신 실패 등으로는 절대 안 불림 — useAccountGuard 참고).
+  const handleAccountRevoked = useCallback((userId: string, reason: RevokedReason) => {
+    const me = currentUserRef.current;
+    if (!me || me.id !== userId) return; // 그 사이 직접 로그아웃했거나 다른 계정으로 로그인함
+    loadSeqRef.current++; // 받는 중이던 일정 응답은 버림
+    try {
+      localStorage.removeItem("currentUser");
+      // 폰에 저장해 둔 일정·고객·직원 목록도 지움 (탈퇴한 사람 폰에 남지 않게)
+      for (const key of ["cached_schedules", "cached_unassigned", "cached_members", "cached_users"]) localStorage.removeItem(key);
+    } catch { /* 저장소 접근 실패 무시 */ }
+    setLoginNotice(reason === "withdrawn"
+      ? "탈퇴 처리된 계정이라 로그아웃되었습니다.\n관리자에게 문의하세요."
+      : "계정이 삭제되어 로그아웃되었습니다.\n관리자에게 문의하세요.");
+    setCurrentUser(null);
+    setWithdrawnUsers([]);
+    setSchedules([]);
+    setUnassignedSchedules([]);
+    setMembers([]);
+    setSwapRequests([]);
+    setAllUsers([]);
+    setPendingUsers([]);
+    setNotifications([]);
+    setUnreadCount(0);
+  }, []);
+  useAccountGuard(myUserId, handleAccountRevoked);
 
   // 필터 상태: 로그인한 사용자별로 localStorage 분리
   useEffect(() => {
@@ -647,7 +678,7 @@ export default function Home() {
       .on("postgres_changes", { event: "*", schema: "public", table: "schedules" }, () => { console.log("[RT] schedules changed"); debSched(); })
       .on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, () => { console.log("[RT] notifications changed"); debNotif(); })
       .on("postgres_changes", { event: "*", schema: "public", table: "members" }, () => { console.log("[RT] members changed"); debMembers(); })
-      .on("postgres_changes", { event: "*", schema: "public", table: "users" }, () => { console.log("[RT] users changed (가입/승인)"); debUsers(); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "users" }, () => { console.log("[RT] users changed (가입/승인)"); debUsers(); requestAccountCheck(); /* 내 계정이 방금 탈퇴 처리됐는지 바로 확인 */ })
       .subscribe((status: string) => {
         console.log("[RT] status:", status);
         if (status === "SUBSCRIBED") {
@@ -1036,7 +1067,8 @@ export default function Home() {
 
   // Login gate - must be AFTER all hooks
   if (!currentUser) {
-    return <LoginPage onLogin={(user) => {
+    return <LoginPage notice={loginNotice} onLogin={(user) => {
+      setLoginNotice("");
       localStorage.setItem("currentUser", JSON.stringify(user));
       setCurrentUser(user);
     }} />;
@@ -1631,7 +1663,7 @@ export default function Home() {
                     </div>
                     <div className="flex items-center gap-2 mt-2 pt-2 border-t border-gray-100">
                       <button onClick={async () => {
-                        if (!(await showConfirm(u.name + "님 계정을 복원할까요?\n\n역할·비밀번호·연락처는 탈퇴 전 그대로\n다시 사용할 수 있습니다."))) return;
+                        if (!(await showConfirm(u.name + "님 계정을 복원할까요?\n\n역할·비밀번호·연락처는 탈퇴 전 그대로예요.\n본인이 앱에서 다시 로그인하면 됩니다."))) return;
                         userReloadSuppressRef.current = Date.now() + 4000;
                         setWithdrawnUsers(prev => prev.filter(x => x.id !== u.id));
                         setAllUsers(prev => prev.some(x => x.id === u.id) ? prev : [...prev, { ...u, status: "approved" as const }]);
@@ -1749,7 +1781,7 @@ export default function Home() {
                         </button>
                         <button onClick={async () => {
                           // 탈퇴 = 완전 삭제가 아니라 '탈퇴 처리' — 계정 정보는 남고 아래 '탈퇴' 묶음에서 복원할 수 있음
-                          if (!(await showConfirm(u.name + "님을 탈퇴 처리할까요?\n\n계정 정보는 지워지지 않아요.\n사용자 탭 맨 아래 '탈퇴' 목록에서\n언제든 복원할 수 있습니다."))) return;
+                          if (!(await showConfirm(u.name + "님을 탈퇴 처리할까요?\n\n그분 폰의 앱은 자동으로 로그아웃돼요.\n\n계정 정보는 지워지지 않아요.\n사용자 탭 맨 아래 '탈퇴' 목록에서\n언제든 복원할 수 있습니다."))) return;
                           userReloadSuppressRef.current = Date.now() + 4000;
                           setAllUsers(prev => prev.filter(x => x.id !== u.id));
                           setWithdrawnUsers(prev => prev.some(x => x.id === u.id) ? prev : [...prev, { ...u, status: "withdrawn" as const }]);

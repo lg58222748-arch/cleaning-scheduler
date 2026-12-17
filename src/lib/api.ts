@@ -405,6 +405,32 @@ export async function loginApi(username: string, password: string): Promise<{ er
   }
 }
 
+// 로그인된 계정을 아직 쓸 수 있는지 서버에 확인 (탈퇴 처리·삭제된 계정 자동 로그아웃용 — useAccountGuard).
+// "active" | "withdrawn" | "deleted" 는 서버가 그 계정에 대해 분명히 답했을 때만.
+// 통신 실패·서버 오류·옛 서버(이 기능 없음)·예상 밖 응답은 전부 null(모름) — 호출부는 null 이면 아무것도 하지 않는다.
+export type AccountCheck = "active" | "withdrawn" | "deleted";
+export async function checkAccountApi(userId: string): Promise<AccountCheck | null> {
+  try {
+    const res = await fetch(`${BASE}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "check", userId }),
+      cache: "no-store",
+    });
+    if (res.status !== 200) return null;
+    const result: unknown = await res.json();
+    if (!result || typeof result !== "object") return null;
+    const { userId: answeredFor, status } = result as { userId?: unknown; status?: unknown };
+    if (answeredFor !== userId) return null;
+    if (status === "approved") return "active";
+    if (status === "withdrawn") return "withdrawn";
+    if (status === "missing") return "deleted";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function registerApi(data: {
   username: string; password: string;
   name: string; phone: string; address: string;

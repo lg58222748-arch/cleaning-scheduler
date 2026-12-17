@@ -913,6 +913,24 @@ export async function isManagerUser(id: string): Promise<boolean> {
   return !!data && data.status === "approved" && (data.role === "ceo" || data.role === "admin");
 }
 
+// 로그인된 폰이 '내 계정을 아직 쓸 수 있나' 확인할 때 쓰는 계정 상태 (/api/auth action=check).
+// 이 답을 보고 폰이 스스로 로그아웃하므로 틀리면 안 된다 (현장에서 일정이 안 보이게 됨):
+//  - 조회가 실패했거나 애매하면 "unknown" → 앱은 아무것도 하지 않는다.
+//  - "missing"(계정이 지워짐)은 계정 표가 정상으로 읽히는데 그 계정만 없을 때만.
+//    표가 통째로 안 읽히는 상황(권한·장애·설정 오류)에 전 직원이 한꺼번에 로그아웃되지 않게, 승인된 계정이 하나라도 보이는지 같이 확인.
+export type AccountState = "approved" | "pending" | "rejected" | "withdrawn" | "missing" | "unknown";
+export async function getAccountState(id: string): Promise<AccountState> {
+  const { data, error } = await supabase.from("users").select("id, status").eq("id", id).maybeSingle();
+  if (error) return "unknown";
+  if (data) {
+    const status = String(data.status);
+    return status === "approved" || status === "pending" || status === "rejected" || status === "withdrawn" ? status : "unknown";
+  }
+  const { data: anyApproved, error: probeError } = await supabase.from("users").select("id").eq("status", "approved").limit(1);
+  if (probeError || !anyApproved || anyApproved.length === 0) return "unknown";
+  return "missing";
+}
+
 export async function loginUser(username: string, password: string): Promise<User | null> {
   const lower = username.toLowerCase();
   const { data } = await supabase.from("users").select("*").ilike("username", lower).eq("password", password).eq("status", "approved").single();

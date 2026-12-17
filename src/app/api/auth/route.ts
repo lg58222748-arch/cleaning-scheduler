@@ -1,6 +1,8 @@
 import { NextRequest } from "next/server";
-import { loginUser, registerUser, getUserByUsername, findUserForLogin } from "@/lib/store";
+import { loginUser, registerUser, getUserByUsername, findUserForLogin, getAccountState } from "@/lib/store";
 import { sendPushToRoles } from "@/lib/push";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest) {
   const body = await req.json();
@@ -53,6 +55,18 @@ export async function POST(req: NextRequest) {
       const msg = err instanceof Error ? err.message : "알 수 없는 오류";
       return Response.json({ error: "회원가입 실패: " + msg }, { status: 500 });
     }
+  }
+
+  // 로그인된 폰이 '내 계정을 아직 쓸 수 있나' 확인 — 탈퇴 처리·삭제된 계정은 앱이 스스로 로그아웃한다.
+  // 상태만 돌려준다(이름·연락처 등 없음). 확인에 실패하면 503 — 앱은 200 으로 분명한 답을 받았을 때만 움직인다.
+  if (body.action === "check") {
+    const userId = typeof body.userId === "string" ? body.userId.trim() : "";
+    if (!UUID_RE.test(userId)) return Response.json({ error: "userId required" }, { status: 400 });
+    const status = await getAccountState(userId);
+    if (status === "unknown") {
+      return Response.json({ error: "계정 상태를 확인하지 못했습니다." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    }
+    return Response.json({ userId, status }, { headers: { "Cache-Control": "no-store" } });
   }
 
   return Response.json({ error: "Invalid action" }, { status: 400 });

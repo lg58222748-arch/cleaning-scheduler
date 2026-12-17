@@ -6,6 +6,8 @@ import { User } from "@/types";
 
 interface LoginPageProps {
   onLogin: (user: User) => void;
+  // 자동 로그아웃된 이유 안내 (탈퇴 처리·삭제된 계정) — 없으면 표시 안 함
+  notice?: string;
 }
 
 // 관리점 선택지 — '기타' 선택 시 직접 입력 input 노출
@@ -17,7 +19,7 @@ const BRANCH_OPTIONS = [
 
 type RegistrationType = "office" | "partner";
 
-export default function LoginPage({ onLogin }: LoginPageProps) {
+export default function LoginPage({ onLogin, notice }: LoginPageProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [registrationType, setRegistrationType] = useState<RegistrationType>("partner");
   const [username, setUsername] = useState("");
@@ -178,6 +180,9 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
         </div>
 
         <div className="p-6 space-y-3">
+          {notice && !error && !success && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800 whitespace-pre-line">{notice}</div>
+          )}
           {error && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">{error}</div>
           )}
