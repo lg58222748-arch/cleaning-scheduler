@@ -27,12 +27,10 @@ export function serviceSectionsOfNote(note: string): ServiceAmounts[] {
   return out;
 }
 
-/** 나뉜 예약의 몇 번째·무슨 서비스인지 — 본문 '원래제목' 줄이 먼저(제목은 입금 전엔 'u실장/미입금/고객'), 없으면 제목.
- *  service = '[2/3]/' 뒤 전부 (달력 메모가 '/메모' 로 붙어 있을 수 있음) */
-export function splitOfNote(note: string, title = ""): { index: number; total: number; service: string } | null {
-  const COUNT = /\[(\d+)\s*\/\s*(\d+)\]\s*\/\s*(.+)$/;
-  const original = lines(note).map((l) => l.match(/원래제목\s*[:：]\s*(.*)$/)?.[1]).find((x) => x != null);
-  const m = original?.trim().match(COUNT) ?? String(title || "").trim().match(COUNT);
+export type SplitInfo = { index: number; total: number; service: string };
+const SPLIT_COUNT = /\[(\d+)\s*\/\s*(\d+)\]\s*\/\s*(.+)$/;
+function splitFrom(text: string): SplitInfo | null {
+  const m = (text || "").trim().match(SPLIT_COUNT);
   if (!m) return null;
   const index = Number(m[1]), total = Number(m[2]);
   return index >= 1 && total >= index ? { index, total, service: m[3].trim() } : null;
@@ -40,18 +38,20 @@ export function splitOfNote(note: string, title = ""): { index: number; total: n
 
 const svcKey = (x: string) => (x || "").replace(/\s+/g, "");
 
-/** 나뉜 예약([n/m], m ≥ 2)이고 본문에 구역이 둘 이상이면 이 일정 서비스의 금액. 아니거나 못 고르면 null (→ 예전처럼 본문 첫 금액) */
-export function ownServiceAmounts(note: string, title = ""): ServiceAmounts | null {
-  const split = splitOfNote(note, title);
-  if (!split || split.total < 2) return null;
-  const sections = serviceSectionsOfNote(note);
-  if (sections.length < 2) return null;
+/** 구역 이름으로 고르기 — 못 고르면 null */
+function pickByName(sections: ServiceAmounts[], split: SplitInfo): ServiceAmounts | null {
   const named = sections.filter((x) => svcKey(x.service));
   const want = svcKey(split.service);
-  // ① 원래제목의 서비스가 구역 이름으로 시작 (같거나 뒤에 '/메모') — 여러 개면 가장 긴 이름
+  // ① 일정의 서비스가 구역 이름으로 시작 (같거나 뒤에 '/메모') — 여러 개면 가장 긴 이름
   let best: ServiceAmounts | null = null;
   for (const x of named) if (want.startsWith(svcKey(x.service)) && (!best || svcKey(x.service).length > svcKey(best.service).length)) best = x;
-  if (best) return best;
+  if (best) {
+    // 같은 이름 구역이 둘 이상이면(예: 탄성코트 · 탄성코트) 이름으로는 못 가림 → 순서로
+    const key = svcKey(best.service);
+    const twins = named.filter((x) => svcKey(x.service) === key).length > 1;
+    if (!twins) return best;
+    return sections.length === split.total ? sections[split.index - 1] ?? best : best;
+  }
   // ② 구역 이름이 일정의 서비스('/' 앞)로 시작하거나 그 말을 담고 있음 — 예: 일정 '입주청소' ↔ 구역 '입주청소 + 컬비'
   const first = svcKey(split.service.split("/")[0]);
   if (first) {
@@ -60,6 +60,30 @@ export function ownServiceAmounts(note: string, title = ""): ServiceAmounts | nu
     const has = named.filter((x) => svcKey(x.service).includes(first));
     if (has.length === 1) return has[0];
   }
+  return null;
+}
+
+function pickOwn(sections: ServiceAmounts[], all: SplitInfo[]): ServiceAmounts | null {
+  const cands = all.filter((c) => c.total >= 2);
+  if (!cands.length || sections.length < 2) return null;
+  for (const c of cands) { const hit = pickByName(sections, c); if (hit) return hit; }
   // ③ 이름으로 못 고르면 순서로 — 구역 수가 나뉜 수와 같을 때만
-  return sections.length === split.total ? sections[split.index - 1] ?? null : null;
+  for (const c of cands) if (sections.length === c.total) return sections[c.index - 1] ?? null;
+  return null;
+}
+
+/** 나뉜 예약의 몇 번째·무슨 서비스인지 — ① 달력 제목 ② 본문 '원래제목' 줄 순서.
+ *  제목이 그 일정의 이름. 본문 첫 줄은 짝 일정의 글이 통째로 복사돼 들어와 다른 서비스로 적힌 일정이 있음(실제 884줄 중 39줄).
+ *  제목에 없을 때(입금 전 'u실장/미입금/고객' 등)는 본문 줄. service = '[2/3]/' 뒤 전부 (달력 메모가 '/메모' 로 붙어 있을 수 있음) */
+export function splitCandidates(note: string, title = ""): SplitInfo[] {
+  const original = lines(note).map((l) => l.match(/원래제목\s*[:：]\s*(.*)$/)?.[1]).find((x) => x != null);
+  return [splitFrom(title || ""), original != null ? splitFrom(original) : null].filter((x): x is SplitInfo => !!x);
+}
+export function splitOfNote(note: string, title = ""): SplitInfo | null {
+  return splitCandidates(note, title)[0] ?? null;
+}
+
+/** 나뉜 예약([n/m], m ≥ 2)이고 본문에 구역이 둘 이상이면 이 일정 서비스의 금액. 아니거나 못 고르면 null (→ 예전처럼 본문 첫 금액) */
+export function ownServiceAmounts(note: string, title = ""): ServiceAmounts | null {
+  return pickOwn(serviceSectionsOfNote(note), splitCandidates(note, title));
 }
