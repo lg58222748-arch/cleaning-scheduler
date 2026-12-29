@@ -33,6 +33,10 @@ export type CashReceiptPurpose = "income" | "expense";
 /** 세금계산서 — 이 금액을 청구(아직 안 받은 돈) / 영수(이미 받은 돈) 함 */
 export type TaxChargeType = "charge" | "receipt";
 export const chargeTypeLabel = (c: TaxChargeType | undefined) => (c === "charge" ? "청구" : c === "receipt" ? "영수" : "");
+/** 부가세가 견적 금액에 들어 있는지(포함) 따로 더하는지(별도) */
+export type TaxVatMode = "included" | "separate";
+/** 별도일 때 더하는 부가세 = 견적(예약금+잔금+추가금)의 10% (원 단위 반올림) */
+export const taxVatOf = (base: number): number => Math.round(Math.max(0, Math.round(Number(base) || 0)) / 10);
 /** 자진발급 때 쓰는 국세청 지정번호 010-000-1234 */
 export const TAX_SELF_ISSUE_NUMBER = "0100001234";
 /** 부가세 포함 금액 → 공급가액 · 세액 (면세면 세액 0). 홈택스 '계산'과 같은 방식 */
@@ -125,7 +129,11 @@ export interface TaxRequest {
   depositAmount?: number;
   balanceAmount?: number;
   extraAmount?: number;
-  vatAmount?: number; // 부가세 (따로 받는 금액 — 견적에 이미 들어 있으면 0, 안 적음)
+  vatAmount?: number; // 부가세로 '더한' 금액 — 별도일 때만 (견적의 10%). 포함이면 안 적음
+  // 부가세 포함 / 별도 — 2026-12-29 대표님 "부가세 별도랑 포함 선택해서 하게끔해야되나?? 총금액이 계산이 안맞아"
+  //   (부가세를 직접 적게 했더니 10%와 다른 값을 적으면 아래 공급가액·세액과 어긋났음 → 고르기만 하고 계산은 자동)
+  //   포함: 총합 = 예약금+잔금+추가금, 그 안에 부가세가 들어 있음(÷1.1) / 별도: 총합 = 그 합 + 10%
+  vatMode?: TaxVatMode;
   bizCert?: TaxFile; // 사업자등록증 첨부 (선택)
   issuedFiles?: TaxFile[]; // 본사가 발행 뒤 붙인 발행본 (현금영수증·세금계산서 / 페이백은 보낸 내역) — 신청자가 앱에서 봄
   // 페이백 — 돈 받을 계좌
@@ -155,7 +163,7 @@ export type TaxRequestInput = Pick<
   TaxRequest,
   | "scheduleId" | "type" | "amount" | "customerName" | "customerPhone" | "purpose" | "receiptNumber" | "selfIssue" | "taxFree"
   | "bizNumber" | "bizName" | "ceoName" | "email" | "bizAddress" | "bizType" | "bizItem" | "bizCert"
-  | "subBizNumber" | "writeDate" | "itemName" | "chargeType" | "depositAmount" | "balanceAmount" | "extraAmount" | "vatAmount"
+  | "subBizNumber" | "writeDate" | "itemName" | "chargeType" | "depositAmount" | "balanceAmount" | "extraAmount" | "vatAmount" | "vatMode"
   | "bankName" | "accountNumber" | "accountHolder" | "memo"
 >;
 
@@ -278,13 +286,16 @@ export function checkTaxRequestInput(
   const chargeType: TaxChargeType | undefined = raw.chargeType === "charge" ? "charge" : raw.chargeType === "receipt" ? "receipt" : undefined;
   // 예약금·잔금·추가금 — 안 적어도 됨(0). 적은 것만 기록
   const depositAmount = parseAmount(raw.depositAmount), balanceAmount = parseAmount(raw.balanceAmount), extraAmount = parseAmount(raw.extraAmount);
-  const vatAmount = parseAmount(raw.vatAmount);
+  // 부가세 — 포함/별도를 골랐으면 금액은 여기서 다시 계산(별도 = 10%). 예전 화면(직접 적던 칸)에서 온 값은 그대로 받음
+  const baseAmount = depositAmount + balanceAmount + extraAmount;
+  const vatMode: TaxVatMode | undefined = !baseAmount ? undefined : raw.vatMode === "separate" ? "separate" : raw.vatMode === "included" ? "included" : undefined;
+  const vatAmount = vatMode === "separate" ? taxVatOf(baseAmount) : vatMode === "included" ? 0 : parseAmount(raw.vatAmount);
   if (Math.max(depositAmount, balanceAmount, extraAmount, vatAmount) > TAX_AMOUNT_MAX) return { ok: false, error: "예약금 · 잔금 · 추가금 · 부가세가 너무 커요 — 다시 확인해 주세요" };
   if (amountError) return { ok: false, error: amountError };
   return {
     ok: true,
     value: {
-      ...(depositAmount ? { depositAmount } : {}), ...(balanceAmount ? { balanceAmount } : {}), ...(extraAmount ? { extraAmount } : {}), ...(vatAmount ? { vatAmount } : {}),
+      ...(depositAmount ? { depositAmount } : {}), ...(balanceAmount ? { balanceAmount } : {}), ...(extraAmount ? { extraAmount } : {}), ...(vatAmount ? { vatAmount } : {}), ...(vatMode ? { vatMode } : {}),
       scheduleId, type, amount, customerName, customerPhone, bizNumber, bizName, ceoName, email,
       bizAddress: textOf(raw.bizAddress, 160), bizType: textOf(raw.bizType, 60), bizItem: textOf(raw.bizItem, 60), memo,
       ...(bizCert ? { bizCert } : {}),
@@ -297,11 +308,12 @@ export function checkTaxRequestInput(
 export const taxQuoteTotal = (r: Pick<TaxRequest, "depositAmount" | "balanceAmount" | "extraAmount" | "vatAmount">): number =>
   (r.depositAmount || 0) + (r.balanceAmount || 0) + (r.extraAmount || 0) + (r.vatAmount || 0);
 /** '예약금 170,000 · 잔금 458,000 · 추가금 0 → 견적 총합 628,000원' — 하나도 안 적었으면 "" */
-export function taxAmountsLabel(r: Pick<TaxRequest, "depositAmount" | "balanceAmount" | "extraAmount" | "vatAmount">): string {
+export function taxAmountsLabel(r: Pick<TaxRequest, "depositAmount" | "balanceAmount" | "extraAmount" | "vatAmount" | "vatMode">): string {
   const total = taxQuoteTotal(r);
   if (!total) return "";
   const n = (x?: number) => (x || 0).toLocaleString("ko-KR");
-  return `예약금 ${n(r.depositAmount)} · 잔금 ${n(r.balanceAmount)} · 추가금 ${n(r.extraAmount)} · 부가세 ${r.vatAmount ? n(r.vatAmount) : "0(포함)"} → 견적 총합 ${n(total)}원`;
+  const vat = r.vatMode === "separate" ? `부가세 별도 ${n(r.vatAmount)}` : r.vatMode === "included" ? "부가세 포함" : `부가세 ${r.vatAmount ? n(r.vatAmount) : "0(포함)"}`;
+  return `예약금 ${n(r.depositAmount)} · 잔금 ${n(r.balanceAmount)} · 추가금 ${n(r.extraAmount)} · ${vat} → 견적 총합 ${n(total)}원`;
 }
 
 export function taxTypeLabel(t: TaxRequestType): string {
@@ -343,6 +355,36 @@ export function purposeLabel(p: CashReceiptPurpose | undefined): string {
 export function fmtBizNumber(d: string): string {
   const s = digitsOf(d);
   return s.length === 10 ? `${s.slice(0, 3)}-${s.slice(3, 5)}-${s.slice(5)}` : s;
+}
+
+/**
+ * 적는 동안 전화번호에 '-' 를 넣어 줌 (2026-12-29 대표님 "연락처는 자동으로 구분되게끔").
+ * 010-1234-5678 · 031-123-4567 · 02-123-4567 · 02-1234-5678. 붙여 넣은 '+82 10-…' 은 010-… 으로.
+ * 숫자는 11자리(02 는 10자리)까지만 받음 — 한 자리 더 눌러도 안 늘어남.
+ */
+export function typePhone(raw: string): string {
+  let d = digitsOf(raw);
+  if (/^\s*\+\s*82/.test(String(raw ?? ""))) d = "0" + d.slice(2).replace(/^0/, "");
+  if (d.startsWith("02")) {
+    d = d.slice(0, 10);
+    if (d.length <= 2) return d;
+    if (d.length <= 5) return `02-${d.slice(2)}`;
+    if (d.length <= 9) return `02-${d.slice(2, 5)}-${d.slice(5)}`;
+    return `02-${d.slice(2, 6)}-${d.slice(6)}`;
+  }
+  d = d.slice(0, 11);
+  if (d.length <= 3) return d;
+  if (d.length <= 7) return `${d.slice(0, 3)}-${d.slice(3)}`;
+  if (d.length === 10 && !d.startsWith("010")) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`; // 010 은 늘 11자리라 적는 도중에 모양이 안 바뀌게
+  return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+}
+
+/** 적는 동안 사업자등록번호에 '-' (000-00-00000, 숫자 10자리까지) */
+export function typeBizNumber(raw: string): string {
+  const d = digitsOf(raw).slice(0, 10);
+  if (d.length <= 3) return d;
+  if (d.length <= 5) return `${d.slice(0, 3)}-${d.slice(3)}`;
+  return `${d.slice(0, 3)}-${d.slice(3, 5)}-${d.slice(5)}`;
 }
 
 export function fmtPhoneNumber(d: string): string {

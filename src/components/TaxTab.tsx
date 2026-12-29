@@ -35,7 +35,7 @@ import { Share } from "@capacitor/share";
 import { showAlert, showConfirm } from "@/lib/dialog";
 import { shrinkImage } from "@/lib/shrinkImage";
 import {
-  checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
+  checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel, typeBizNumber, typePhone, taxVatOf, type TaxVatMode,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
   TAX_FILE_MAX_BYTES, TAX_IMAGE_TYPE_RE, TAX_VIEW_SECONDS, taxIssuedFileLabel, taxShareText, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType, taxAmountsLabel,
@@ -81,6 +81,24 @@ const withCommas = (v: string) => {
   const d = v.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
   return d ? Number(d).toLocaleString("ko-KR") : "";
 };
+
+/**
+ * 적는 동안 '-' 를 넣어 주는 칸 (연락처 · 사업자번호).
+ * 글자가 바뀌면 커서가 맨 뒤로 튀므로, 커서 앞의 숫자 개수를 세어 두었다가 같은 자리로 되돌림 — 중간을 고칠 때 필요.
+ */
+function typeWithDashes(e: React.ChangeEvent<HTMLInputElement>, fmt: (raw: string) => string, set: (v: string) => void) {
+  const el = e.target;
+  const raw = el.value;
+  const next = fmt(raw);
+  const before = raw.slice(0, el.selectionStart ?? raw.length).replace(/\D/g, "").length;
+  set(next);
+  let pos = 0;
+  for (let seen = 0; pos < next.length && seen < before; pos++) if (/\d/.test(next[pos])) seen++;
+  requestAnimationFrame(() => {
+    if (document.activeElement !== el) return;
+    try { el.setSelectionRange(pos, pos); } catch { /* 커서를 못 옮기는 칸이면 그대로 둠 */ }
+  });
+}
 
 const statusCls = (s: TaxRequest["status"]) =>
   s === "issued" ? "bg-emerald-100 text-emerald-700" : s === "cancelled" ? "bg-gray-100 text-gray-500" : "bg-amber-100 text-amber-700";
@@ -175,7 +193,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [depositAmt, setDepositAmt] = useState("");
   const [balanceAmt, setBalanceAmt] = useState("");
   const [extraAmt, setExtraAmt] = useState("");
-  const [vatAmt, setVatAmt] = useState(""); // 부가세 (견적에 이미 들어 있으면 0)
+  const [vatMode, setVatMode] = useState<TaxVatMode | "">(""); // 부가세 포함 / 별도 — 금액은 자동 (별도 = 견적의 10%)
   const autoAmount = useRef(""); // 위 네 칸으로 자동으로 채운 '합계' 값 — 직접 고친 합계와 구분하려고
   const [purpose, setPurpose] = useState<CashReceiptPurpose>("income");
   // 현금영수증 — 홈택스 '거래정보 등록' 칸
@@ -338,7 +356,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
 
   const resetForm = () => {
     dropCert(cert); setCert(null);
-    setCustomerName(""); setCustomerPhone(""); setAmount(""); setDepositAmt(""); setBalanceAmt(""); setExtraAmt(""); setVatAmt(""); autoAmount.current = "";
+    setCustomerName(""); setCustomerPhone(""); setAmount(""); setDepositAmt(""); setBalanceAmt(""); setExtraAmt(""); setVatMode(""); autoAmount.current = "";
     setPurpose("income"); setSelfIssue(false); setTaxFree(false); setReceiptNumber(""); setNumTouched(false);
     setWriteDate(""); setDateTouched(false); setItemName(""); setChargeType("receipt"); setSubBizNumber("");
     setBizNumber(""); setBizName(""); setCeoName(""); setEmailId(""); setEmailHost(""); setBizAddress(""); setBizType(""); setBizItem("");
@@ -373,19 +391,31 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     if (t.includes("@")) { const [a, b] = t.split("@"); setEmailId(a); if (b) setEmailHost(b.slice(0, 60)); } else setEmailId(t);
   };
   const split = taxSplit(parseAmount(amount), mode === "cash_receipt" && taxFree);
-  const quoteTotal = parseAmount(depositAmt) + parseAmount(balanceAmt) + parseAmount(extraAmt) + parseAmount(vatAmt); // 견적금액 총합 (부가세까지)
-  // 예약금·잔금·추가금·부가세를 적으면 아래 '합계'(발행 금액)가 그 합으로 자동으로 채워짐 — 합계는 그 뒤에 직접 고칠 수 있음
-  //   (2026-12-29 대표님 "부가세도 기입하게 해주고 (부가세 포함일경우 0원) … 입력하면 합계 자동 계산되게끔").
-  //   네 칸을 다 지우면, 합계가 자동으로 채운 값 그대로일 때만 같이 비움 (직접 적은 합계는 안 건드림).
-  const typeQuote = (set: (v: string) => void, which: 0 | 1 | 2 | 3) => (raw: string) => {
-    const v = withCommas(raw);
-    set(v);
-    const parts = [depositAmt, balanceAmt, extraAmt, vatAmt];
-    parts[which] = v;
-    const sum = parts.reduce((a, x) => a + parseAmount(x), 0);
+  // 견적 = 예약금 + 잔금 + 추가금. 부가세는 '포함 / 별도'만 고르고 금액은 자동:
+  //   포함 → 총합 = 견적 (그 안에 부가세가 들어 있음) / 별도 → 총합 = 견적 + 10%
+  //   (2026-12-29 대표님 "부가세 별도랑 포함 선택해서 하게끔해야되나?? 총금액이 계산이 안맞아" — 부가세를 직접 적던 칸을 바꿈)
+  const quoteBase = parseAmount(depositAmt) + parseAmount(balanceAmt) + parseAmount(extraAmt);
+  const quoteVat = vatMode === "separate" ? taxVatOf(quoteBase) : vatMode === "included" ? taxSplit(quoteBase).vat : 0; // 화면에 보여 줄 부가세
+  const quoteTotal = quoteBase + (vatMode === "separate" ? quoteVat : 0); // 견적금액 총합
+  // 금액 칸이나 포함/별도가 바뀌면 아래 '합계'(발행 금액)가 총합으로 자동으로 채워짐 — 합계는 그 뒤에 직접 고칠 수 있음.
+  //   세 칸을 다 지우면, 합계가 자동으로 채운 값 그대로일 때만 같이 비움 (직접 적은 합계는 안 건드림).
+  const syncAmount = (parts: string[], vm: TaxVatMode | "") => {
+    const base = parts.reduce((a, x) => a + parseAmount(x), 0);
+    const sum = base + (vm === "separate" ? taxVatOf(base) : 0);
     const next = sum > 0 ? withCommas(String(sum)) : "";
     if (sum > 0 || amount === autoAmount.current) setAmount(next);
     autoAmount.current = next;
+  };
+  const typeQuote = (set: (v: string) => void, which: 0 | 1 | 2) => (raw: string) => {
+    const v = withCommas(raw);
+    set(v);
+    const parts = [depositAmt, balanceAmt, extraAmt];
+    parts[which] = v;
+    syncAmount(parts, vatMode);
+  };
+  const pickVatMode = (vm: TaxVatMode | "") => {
+    setVatMode(vm);
+    syncAmount([depositAmt, balanceAmt, extraAmt], vm);
   };
 
   // 같은 연락처·같은 종류로 본사 확인 중인 내 신청 — 다시 넣으면 그 신청이 바뀜 (서버 규칙과 같은 안내)
@@ -396,6 +426,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const submit = async () => {
     if (sending) return;
     if (certBusy) { setFormErr("사업자등록증을 올리는 중이에요 — 잠시만 기다려 주세요"); return; }
+    if (type === "tax_invoice" && quoteBase > 0 && !vatMode) { setFormErr("부가세 포함 · 별도를 골라 주세요"); return; }
     if (type === "tax_invoice" && !writeDateValue) { setFormErr("작성일자를 골라 주세요"); return; }
     const raw = {
       // 일정은 안 고름 — 서버가 이름·연락처로 찾아 붙임
@@ -403,7 +434,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       receiptNumber: receiptValue, selfIssue, taxFree,
       bizNumber, subBizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem,
       writeDate: writeDateValue, itemName, chargeType,
-      depositAmount: depositAmt, balanceAmount: balanceAmt, extraAmount: extraAmt, vatAmount: vatAmt,
+      depositAmount: depositAmt, balanceAmount: balanceAmt, extraAmount: extraAmt, vatMode,
       bizCert: type === "tax_invoice" ? cert ?? undefined : undefined,
       bankName, accountNumber, accountHolder, memo,
     };
@@ -483,7 +514,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       inputMode="numeric"
       autoComplete="off"
       value={customerPhone}
-      onChange={(e) => setCustomerPhone(e.target.value.replace(/[^\d\- ]/g, "").slice(0, 16))}
+      onChange={(e) => typeWithDashes(e, typePhone, setCustomerPhone)}
       placeholder="010-0000-0000"
       className={ht ? HT_INPUT : inputCls}
     />
@@ -630,7 +661,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                   autoComplete="off"
                   value={receiptValue}
                   disabled={selfIssue}
-                  onChange={(e) => { setNumTouched(true); setReceiptNumber(e.target.value.replace(/[^\d\- ]/g, "").slice(0, 16)); }}
+                  onChange={(e) => { setNumTouched(true); typeWithDashes(e, purpose === "expense" ? typeBizNumber : typePhone, setReceiptNumber); }}
                   placeholder={purpose === "income" ? "010-0000-0000" : "000-00-00000"}
                   className={`${HT_INPUT} disabled:bg-gray-100 disabled:text-gray-500`}
                 />
@@ -682,16 +713,32 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
               <HtRow label="예약금">{moneyRow(depositAmt, typeQuote(setDepositAmt, 0))}</HtRow>
               <HtRow label="잔금">{moneyRow(balanceAmt, typeQuote(setBalanceAmt, 1))}</HtRow>
               <HtRow label="추가금">{moneyRow(extraAmt, typeQuote(setExtraAmt, 2))}</HtRow>
-              <HtRow label="부가세">
-                {moneyRow(vatAmt, typeQuote(setVatAmt, 3))}
-                <div data-vat-hint className="text-[11px] text-gray-500 text-right leading-snug">부가세 포함일 경우 0원</div>
+              <HtRow label="부가세" required={quoteBase > 0}>
+                <div className="flex items-center justify-between gap-2">
+                  <HtRadio<TaxVatMode | ""> name="vat-mode" value={vatMode} options={[["included", "포함"], ["separate", "별도"]]} onChange={pickVatMode} />
+                  <span className="flex items-baseline gap-1.5 px-1 whitespace-nowrap">
+                    <b data-vat-amount className="text-[15px] text-gray-900">{vatMode ? num(quoteVat) : "-"}</b>
+                    <span className="text-[13px] text-gray-600">원</span>
+                  </span>
+                </div>
+                <div data-vat-hint className={`text-[11px] text-right leading-snug break-keep ${!vatMode && quoteBase > 0 ? "text-red-500 font-semibold" : "text-gray-500"}`}>
+                  {vatMode === "separate"
+                    ? "별도 — 위 금액의 10%를 더해요"
+                    : vatMode === "included"
+                      ? "포함 — 위 금액 안에 부가세가 들어 있어요"
+                      : quoteBase > 0
+                        ? "포함 · 별도 중에 골라 주세요"
+                        : "위 금액에 부가세가 들어 있으면 포함, 따로 받으면 별도"}
+                </div>
               </HtRow>
               <HtRow label="견적금액 총합">
                 <div className="flex items-baseline justify-end gap-1.5 px-1">
                   <b data-quote-total className="text-[17px] text-gray-900">{num(quoteTotal)}</b>
                   <span className="text-[13px] text-gray-600">원</span>
                 </div>
-                <div className="text-[11px] text-gray-400 text-right leading-snug break-keep">예약금 + 잔금 + 추가금 + 부가세 (자동 계산) · 아래 &apos;합계&apos;에 그대로 들어가요</div>
+                <div className="text-[11px] text-gray-400 text-right leading-snug break-keep">
+                  {vatMode === "separate" ? "예약금 + 잔금 + 추가금 + 부가세 10%" : vatMode === "included" ? "예약금 + 잔금 + 추가금 (부가세 포함)" : "예약금 + 잔금 + 추가금"} · 아래 &apos;합계&apos;에 그대로 들어가요
+                </div>
               </HtRow>
               {/* 2026-12-29 대표님 "2번 이미지 부분을 고객이름 연락처랑 붙여봐" → 작성일자·비고·합계금액을 같은 표에 이어 붙임.
                   폼 순서: 고객 정보·금액·작성일자·비고·합계금액 → 품목 → 청구/영수 → 공급자 → 공급받는자 */}
@@ -793,7 +840,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                   type="tel"
                   inputMode="numeric"
                   value={bizNumber}
-                  onChange={(e) => setBizNumber(e.target.value.replace(/[^\d\- ]/g, "").slice(0, 14))}
+                  onChange={(e) => typeWithDashes(e, typeBizNumber, setBizNumber)}
                   placeholder="000-00-00000"
                   className={HT_INPUT}
                 />
