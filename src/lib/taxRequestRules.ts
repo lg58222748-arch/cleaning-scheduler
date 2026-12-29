@@ -413,6 +413,34 @@ export function taxNumberLabel(
   return r.purpose === "expense" ? fmtBizNumber(r.receiptNumber || "") : fmtPhoneNumber(r.receiptNumber || "");
 }
 
+/** 신청 내역 검색 (앱 세무 탭) — 2026-12-29 대표님: "신청내역 옆에 필터 기능넣어서 검색할 수 있게 해줘 지금 신청내역에서만
+ *  다른사람들꺼는 안되고"
+ *  서버에 다시 묻지 않고 화면이 이미 받은 목록(관리자 = 전부 / 팀장·실장 = 본인 것) 안에서만 찾음 → 남의 신청은 찾을 길이 없음.
+ *  찾는 곳은 카드에 보이는 것만: 종류 · 상태 · 고객 이름 · 연락처 · 금액 · 발급 번호·계좌 · 상호 · 이메일 · 품목 · 일정 제목 · 메모 · 본사가 남긴 말
+ *  (extra = 화면이 만들어 보여 주는 글자 — 신청·청소 날짜, 관리자 화면의 신청자·팀) */
+export function taxSearchIndex(r: TaxRequest, extra: string[] = []): { text: string; nums: string } {
+  const texts = [
+    taxTypeLabel(r.type), taxStatusLabel(r.status, r.type), r.type === "cash_receipt" ? purposeLabel(r.purpose) : "",
+    r.customerName, r.customerPhone ? fmtPhoneNumber(r.customerPhone) : "", `${(r.amount || 0).toLocaleString("ko-KR")}원`,
+    taxNumberLabel(r), r.type === "tax_invoice" ? r.bizName : "", r.type === "tax_invoice" ? r.email : "", r.itemName,
+    r.scheduleTitle, r.memo, r.issueNote, ...extra,
+  ];
+  const nums = [r.customerPhone, r.receiptNumber, r.bizNumber, r.accountNumber, r.amount, r.depositAmount, r.balanceAmount, r.extraAmount];
+  return {
+    text: texts.filter(Boolean).join("\n").toLowerCase().replace(/[ \t]+/g, ""), // 칸마다 줄을 나눠 두 칸에 걸쳐 맞는 일이 없게
+    nums: nums.map((n) => digitsOf(n)).filter(Boolean).join("|"),
+  };
+}
+/** 띄어 쓴 낱말이 모두 들어 있어야 맞음. 숫자(연락처 뒷자리 · 금액)는 '-' ',' 없이도 찾음 — 두 자리부터 */
+export function taxSearchMatch(ix: { text: string; nums: string }, query: string): boolean {
+  const tokens = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  return tokens.every((t) => {
+    if (ix.text.includes(t)) return true;
+    const d = t.replace(/[-.,]/g, "");
+    return /^\d{2,}$/.test(d) && ix.nums.includes(d);
+  });
+}
+
 /** 일정 본문(영업탭 양식 '1) 성함 : …' '3) 연락처 : …' '예약금 : …' '잔금 : …')에서 고객 이름·연락처·금액 — 신청 폼 미리 채우기용.
  *  정산을 저장하지 않은 일정이 많아 본문에서 읽음 (CRM 세무조회 lib/accounting-extract 와 같은 금액 규칙). 못 읽으면 빈 값 — 폼에서 직접 적음 */
 export function customerFromNote(note: string): { name: string; phone: string; deposit: number; balance: number } {

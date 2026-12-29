@@ -38,6 +38,9 @@
 //     (나뉜 예약이 아닌 것 — 같은 고객의 예전 일정 — 은 전처럼 오늘과 가장 가까운 날 하나를 바로 채움)
 //   같은 날 밤 대표님(공급받는자 등록번호·종사업장 번호·상호·성명·사업장·업태·종목 칸 화면): "여기서 이부분까지는 다 없애고 그냥 사업자 등록증
 //     첨부랑 이메일주소만 남겨놔" → 공급받는자 = 사업자등록증 첨부(필수) + 이메일. 나머지 칸은 다시 넣지 말 것 (본사가 등록증을 보고 발행).
+//   같은 날 밤 대표님(신청 내역 화면): "신청내역 옆에 필터 기능넣어서 검색할 수 있게 해줘 지금 신청내역에서만 다른사람들꺼는 안되고"
+//     → '신청 내역' 제목 옆에 검색 칸. 서버에 다시 묻지 않고 이미 받은 목록(관리자 = 전부 / 팀장·실장 = 본인 것) 안에서만 거름
+//       — 남의 신청은 목록에 없으니 찾을 길이 없음. 전체/확인 중/완료 숫자도 찾은 것 기준으로 바뀜.
 //   같은 날 대표님: "청소앱 없는 사람을 위해서 그냥 링크도 만들어 줄 수 있어? 현금영수증 · 세금계산서 · 페이백 발행"
 //   → 로그인 없이 여는 화면 /tax (components/TaxPublic) 이 이 폼을 그대로 씀: user = null 이면 '링크 신청'.
 //     링크 신청은 넣기만 됨 — 신청 내역·취소·파일 보기 없음, 서버는 /api/tax-requests/public (일정을 찾았는지도 안 알려 줌).
@@ -48,7 +51,7 @@ import { Share } from "@capacitor/share";
 import { showAlert, showConfirm } from "@/lib/dialog";
 import { shrinkImage } from "@/lib/shrinkImage";
 import {
-  checkTaxRequestInput, fmtPhoneNumber, isFullPhone, nameKey, parseAmount, purposeLabel, typeBizNumber, typePhone, taxVatOf, type TaxVatMode,
+  checkTaxRequestInput, fmtPhoneNumber, taxSearchIndex, taxSearchMatch, isFullPhone, nameKey, parseAmount, purposeLabel, typeBizNumber, typePhone, taxVatOf, type TaxVatMode,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
   TAX_FILE_MAX_BYTES, TAX_IMAGE_TYPE_RE, TAX_VIEW_SECONDS, taxIssuedFileLabel, taxShareText, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType, taxAmountsLabel,
@@ -150,6 +153,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [listLoading, setListLoading] = useState(false);
   const [listLoaded, setListLoaded] = useState(false);
   const [listFilter, setListFilter] = useState<ListFilter>("all");
+  const [listQuery, setListQuery] = useState(""); // 신청 내역 검색 — 받은 목록 안에서만 거름
   const shareUrls = useRef<Record<string, string>>({}); // 발행본 경로 → 보낼 주소 (목록과 같이 받아 둠 — 보내기를 누르는 순간 바로 쓰려고)
   // 첨부 경로 → 보는 주소 (목록과 같이 받아 둠 — [보기]를 누르는 순간 사진을 바로 열려고). 주소는 1시간짜리라 받은 시각을 같이 적어 둠
   //   2026-12-29 대표님: "이미지 열고 있으면 렉 오지게 걸리던데" — 전에는 누를 때마다 서버에서 주소를 받아 온 뒤에야 창이 떴음
@@ -570,7 +574,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
         : `신청했어요.\n\n같은 이름·연락처의 청소 일정은\n찾지 못했어요.\n본사에서 확인하고 처리해요.\n\n이름·연락처를 잘못 적었으면\n취소하고 다시 신청해 주세요.`
     );
     setMode("home");
-    setListFilter("all");
+    setListFilter("all"); setListQuery(""); // 방금 넣은 신청이 바로 보이게
     loadList();
   };
 
@@ -581,12 +585,22 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     loadList();
   };
 
+  // 검색 — 카드에 보이는 글자·숫자만 모아 두고(신청자·팀은 관리자 화면에만 보이므로 그때만) 적은 말로 거름
+  const searchIx = useMemo(() => new Map(requests.map((r) => [r.id, taxSearchIndex(r, [
+    atLabel(r.requestedAt), dayLabel(r.scheduleDate || ""), r.writeDate ? dayLabel(r.writeDate) : "", r.issuedAt ? atLabel(r.issuedAt) : "",
+    ...(scope === "all" ? [r.requestedBy?.name || "", r.teamName || ""] : []),
+  ])])), [requests, scope]);
+  const listWord = listQuery.trim();
+  const searched = useMemo(
+    () => (listWord ? requests.filter((r) => { const ix = searchIx.get(r.id); return !!ix && taxSearchMatch(ix, listWord); }) : requests),
+    [requests, searchIx, listWord]
+  );
   const counts = useMemo(() => {
     let requested = 0, issued = 0;
-    for (const r of requests) { if (r.status === "requested") requested++; else if (r.status === "issued") issued++; }
-    return { requested, issued, all: requests.length };
-  }, [requests]);
-  const shown = useMemo(() => (listFilter === "all" ? requests : requests.filter((r) => r.status === listFilter)), [requests, listFilter]);
+    for (const r of searched) { if (r.status === "requested") requested++; else if (r.status === "issued") issued++; }
+    return { requested, issued, all: searched.length };
+  }, [searched]);
+  const shown = useMemo(() => (listFilter === "all" ? searched : searched.filter((r) => r.status === listFilter)), [searched, listFilter]);
   // 메뉴 옆 '확인 중 N' — 종류별 처리 전 신청 수
   const pendingByType = useMemo(() => {
     const m: Record<TaxRequestType, number> = { cash_receipt: 0, tax_invoice: 0, payback: 0 };
@@ -1132,9 +1146,34 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
         {/* ── 신청 내역 (첫 화면 아래) — 링크 화면엔 없음 ── */}
         {mode === "home" && user && (
           <>
-            <div className="pt-2 flex items-center justify-between gap-2">
-              <div className="text-sm font-bold text-gray-900 pl-1">신청 내역</div>
-              <div className="flex gap-1.5">
+            {/* 제목 옆 검색 칸 — 좁은 폰에서는 전체/확인 중/완료가 아랫줄로 내려감 */}
+            <div className="pt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+              <div className="shrink-0 text-sm font-bold text-gray-900 pl-1">신청 내역</div>
+              <div className="relative grow basis-36 min-w-0">
+                <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" />
+                </svg>
+                <input
+                  data-tax-list-search
+                  type="text"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  value={listQuery}
+                  onChange={(e) => setListQuery(e.target.value.slice(0, 40))}
+                  onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                  placeholder="이름 · 연락처 · 금액 검색"
+                  aria-label="신청 내역 검색"
+                  className="w-full h-9 pl-8 pr-8 rounded-full border border-gray-300 bg-white text-[14px] text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-blue-500"
+                />
+                {listQuery && (
+                  <button type="button" onClick={() => setListQuery("")} aria-label="검색 지우기" className="absolute right-0.5 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-gray-400 active:text-gray-600">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                  </button>
+                )}
+              </div>
+              <div className="ml-auto flex shrink-0 gap-1.5">
                 {([["all", `전체 ${counts.all}`], ["requested", `확인 중 ${counts.requested}`], ["issued", `완료 ${counts.issued}`]] as [ListFilter, string][]).map(([k, label]) => (
                   <button
                     key={k}
@@ -1148,11 +1187,15 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
               </div>
             </div>
             {listLoaded && shown.length === 0 && (
-              <div className="text-center text-sm text-gray-400 py-8">{requests.length === 0 ? "아직 신청한 내역이 없어요" : "해당하는 신청이 없어요"}</div>
+              <div data-tax-list-empty className="text-center text-sm text-gray-400 py-8 break-keep">
+                {requests.length === 0 ? "아직 신청한 내역이 없어요" : listWord && searched.length === 0
+                  ? <>&lsquo;{listWord}&rsquo;에 맞는 신청이 없어요{scope === "all" ? "" : <><br />내 신청 내역 안에서만 찾아요</>}</>
+                  : "해당하는 신청이 없어요"}
+              </div>
             )}
             {!listLoaded && listLoading && <div className="text-center text-sm text-gray-400 py-8">신청 내역을 불러오는 중…</div>}
             {shown.map((r) => (
-              <div key={r.id} className={`bg-white rounded-xl border p-3 ${r.status === "requested" ? "border-amber-300" : "border-gray-200"} ${r.status === "cancelled" ? "opacity-60" : ""}`}>
+              <div key={r.id} data-tax-card className={`bg-white rounded-xl border p-3 ${r.status === "requested" ? "border-amber-300" : "border-gray-200"} ${r.status === "cancelled" ? "opacity-60" : ""}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className={`px-2 py-0.5 rounded text-xs font-bold ${statusCls(r.status)}`}>{taxStatusLabel(r.status, r.type)}</span>
                   <span className="text-xs text-gray-400">{atLabel(r.requestedAt)} 신청</span>
