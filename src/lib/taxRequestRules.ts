@@ -60,6 +60,10 @@ export const taxHqFolder = (requestId: string) => `hq-${String(requestId).replac
 export const TAX_ISSUED_FILES_MAX = 5;
 /** 링크(/tax)로 들어온 신청의 신청자 표시 — 로그인이 없어서 사람 이름 대신 이 이름으로 남음 */
 export const TAX_LINK_USER = { id: "link", name: "링크 신청", role: "link" } as const;
+/** 링크 신청(/tax)을 받는지 — 만든 날 대표님: "아니다 됐어, 일단 앱으로 할게" (2026-12-29) → 닫아 둠.
+ *  로그인 없이 넣을 수 있는 길이라 안 쓰는 동안은 꺼 둔다. 다시 쓰자고 하시면 true 로만 바꿔 배포하면 됨(화면·서버는 그대로 있음). */
+export const TAX_LINK_OPEN: boolean = false;
+export const TAX_LINK_CLOSED_TEXT = "지금은 링크로 신청을 받지 않아요. 새집느낌 파트너 앱의 '세무' 탭에서 신청해 주세요.";
 /** 올린 사람별 폴더 — 남이 올린 파일을 내 신청에 붙이지 못하게 서버가 이 앞부분을 확인 */
 export const taxFileFolder = (userId: string) => `u-${String(userId).replace(/[^\w-]/g, "").slice(0, 64) || "x"}`;
 export function cleanTaxFile(raw: unknown): TaxFile | undefined {

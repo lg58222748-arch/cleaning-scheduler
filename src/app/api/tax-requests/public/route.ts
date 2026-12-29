@@ -15,7 +15,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { NextRequest } from "next/server";
 import { registrantName } from "@/lib/registrant";
 import {
-  checkTaxRequestInput, taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_TYPES, TAX_LINK_USER, type TaxRequest,
+  checkTaxRequestInput, taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_TYPES, TAX_LINK_CLOSED_TEXT, TAX_LINK_OPEN, TAX_LINK_USER, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
   countRecentTaxFiles, listTaxRequests, newTaxRequestId, saveTaxRequest, signTaxFileUpload, taxFileUrl,
@@ -40,6 +40,8 @@ function placeKey(req: NextRequest): string {
 }
 
 export async function POST(req: NextRequest) {
+  // 닫아 둔 동안은 아무것도 받지 않음 (lib/taxRequestRules TAX_LINK_OPEN)
+  if (!TAX_LINK_OPEN) return Response.json({ error: TAX_LINK_CLOSED_TEXT }, { status: 403 });
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const action = String(body.action || "");
   // 사람은 못 보는 칸 — 값이 있으면 자동 입력 프로그램. 받은 척만 하고 아무것도 안 함
