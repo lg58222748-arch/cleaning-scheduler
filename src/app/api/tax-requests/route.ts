@@ -4,6 +4,8 @@
 //     "list"   → 신청 내역 (관리자 = 전부 / 그 밖 = 내가 넣었거나 내 일정에 붙은 것만) + shares { 발행본 경로: 보낼 주소 }
 //     "lookup" → { name?, phone? } 폼의 이름·연락처 칸으로 일정 조회 (관리자 = 전부 / 팀장 = 본인 배정 일정 / 실장 = 본인이 예약 넣은 일정)
 //                + 금액·고객 미리 채울 값 + 이미 들어온 신청
+//     "load"   → { name, phone } 폼의 돋보기 — 적은 이름·연락처와 **똑같은** 일정 하나의 내용(날짜·시공 종류·예약금·잔금·추가금)을 바로 내려줌.
+//                목록은 없음(여럿이면 오늘과 가장 가까운 날). 관리자 = 전부 / 그 밖 = 본인 일정만. 한 글자라도 다르면 found: false
 //     "create" → 신청 저장. 조회해서 고른 일정이 있으면 그 일정에(본인 일정인지 다시 확인), 없으면 적은 이름·연락처가 같은 일정을
 //                서버가 찾아 붙임 (못 찾으면 일정 없이 저장). 같은 일정(못 찾았으면 같은 연락처)·같은 종류로 처리 전 신청이 있으면 그 신청을 고침
 //     "cancel" → 처리 전 신청 취소 { id }
@@ -23,7 +25,7 @@ import { supabase } from "@/lib/supabase";
 import { registrantName } from "@/lib/registrant";
 import type { User } from "@/types";
 import {
-  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, sortTaxRequests,
+  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, isExactCustomer, isFullPhone, nameKey, serviceOfTitle, sortTaxRequests,
   taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, TAX_SHARE_DAYS, TAX_VIEW_PRELINK_MAX, TAX_VIEW_SECONDS, taxShareText, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
@@ -136,6 +138,62 @@ async function lookup(user: User, rawName: string, rawPhone: string) {
   });
 }
 
+/** 돋보기 조회 — 적은 이름·연락처와 똑같은 일정 '하나'의 내용.
+ *  2026-12-29 대표님: "이름이랑 연락처 누르고 옆에 돋보기 버튼 … 누르면 조회 … 내용 불러와지게끔 … 이름이랑 연락처가 아예 동일해야되고
+ *  조금이라도 틀리면 불러오는거 안되게끔 … 내용이 바로 불러와지게끔 — 애매하게 목록 띄우고 이런거 말고"
+ *  - 똑같은지는 lib/taxRequestRules isExactCustomer (본문 '성함'·'연락처' 줄, 정산에 저장된 이름·연락처)
+ *  - 관리자 빼고는 본인 일정만 — 남의 일정은 '없음'과 똑같이 답함 (있는지도 알 수 없게)
+ *  - 여럿이면(같은 고객의 지난 일정·나뉜 예약) 오늘과 가장 가까운 날, 같은 날이면 제목 순([1/3] 먼저). count 로 몇 건이었는지만 알려 줌
+ *  - 내려주는 것은 날짜·시공 종류·금액뿐 (이름·연락처·주소·제목은 안 내려줌 — 적은 사람이 이미 아는 것만) */
+async function loadExact(user: User, rawName: string, rawPhone: string) {
+  const all = ALL_ROLES.has(user.role);
+  const name = rawName.replace(/\s+/g, " ").trim().slice(0, 60);
+  const digits = rawPhone.replace(/\D/g, "");
+  if (nameKey(name).length < 2 || !isFullPhone(digits)) return { found: false as const, reason: "need" as const };
+  const none = { found: false as const, reason: "none" as const };
+  // 본문 번호 모양이 제각각이라 숫자 사이 구분 기호를 세 글자까지 허용 (신청 저장 때 일정 찾는 matchSchedule 과 같은 방식)
+  const re = digits.split("").join("[-., ~]?[-., ~]?[-., ~]?");
+  const { data, error } = await supabase
+    .from("schedules")
+    .select(SCHEDULE_COLS)
+    .neq("status", "deleted")
+    .or(`title.match.${orValue(re)},note.match.${orValue(re)}`)
+    .order("date", { ascending: false })
+    .limit(60);
+  if (error) throw new Error(error.message);
+  const rows = ((data ?? []) as ScheduleRow[]).filter((s) => !isInternal(s));
+  if (!rows.length) return none;
+  // 정산 저장분 — 고객 이름·연락처(팀장이 고쳐 둔 값)와 금액
+  const settle = new Map<string, { name: string; phone: string; deposit: number; balance: number; extra: number }>();
+  const { data: st } = await supabase
+    .from("settlements")
+    .select("schedule_id, deposit, balance, extra_charge, customer_name, customer_phone")
+    .in("schedule_id", rows.map((s) => String(s.id)));
+  for (const r of st ?? []) {
+    settle.set(String(r.schedule_id), {
+      name: String(r.customer_name || "").trim(), phone: String(r.customer_phone || "").replace(/\D/g, ""),
+      deposit: Number(r.deposit) || 0, balance: Number(r.balance) || 0, extra: Number(r.extra_charge) || 0,
+    });
+  }
+  const memberIds = all ? [] : await linkedMemberIds(user);
+  const hits = rows.filter((s) => isExactCustomer(s.note || "", settle.get(String(s.id)), name, digits) && (all || isMine(s, user, memberIds)));
+  if (!hits.length) return none;
+  const today = Date.parse(`${kstToday()}T00:00:00Z`);
+  const gap = (s: ScheduleRow) => Math.abs(Date.parse(`${String(s.date).slice(0, 10)}T00:00:00Z`) - today);
+  const s = [...hits].sort((a, b) => gap(a) - gap(b) || String(a.title || "").localeCompare(String(b.title || "")))[0];
+  const saved = settle.get(String(s.id));
+  // 여러 서비스로 나뉜 예약([1/3] [2/3] …)은 본문 중 이 일정 서비스 구역의 금액 (lib/noteAmounts)
+  const amt = ownServiceAmounts(s.note || "", s.title || "") ?? customerFromNote(s.note || "");
+  return {
+    found: true as const,
+    count: hits.length,
+    schedule: {
+      id: String(s.id), date: String(s.date).slice(0, 10), service: serviceOfTitle(s.title || ""),
+      deposit: saved?.deposit || amt.deposit, balance: saved?.balance || amt.balance, extra: saved?.extra || 0,
+    },
+  };
+}
+
 /** 신청이 이 사람 일정에 붙은 것인지 (신청 때 적어 둔 배정 팀·예약 실장 기준) */
 const ownsSchedule = (r: TaxRequest, user: User) =>
   !!r.scheduleId && !!user.name && (r.teamName === user.name || r.registrant === user.name);
@@ -185,6 +243,10 @@ export async function POST(req: NextRequest) {
 
     if (action === "lookup") {
       return Response.json({ scope: all ? "all" : "mine", schedules: await lookup(user, String(body.name || ""), String(body.phone || "")) });
+    }
+
+    if (action === "load") {
+      return Response.json({ scope: all ? "all" : "mine", ...(await loadExact(user, String(body.name || ""), String(body.phone || ""))) });
     }
 
     // ── 첨부 (세금계산서 — 사업자등록증) ──
@@ -239,11 +301,11 @@ export async function POST(req: NextRequest) {
       let owns = true; // 신청자 본인 일정인지 (관리자는 항상 true)
       let byName = false; // 연락처는 일정과 다르고 이름이 같은 일정이 하나뿐이라 이음
       if (input.scheduleId) {
-        // 조회해서 고른 일정 — 그 일정이 맞는지·내 일정인지 다시 확인
+        // 돋보기로 불러온 일정 — 그 일정이 맞는지·내 일정인지 다시 확인
         const { data: sched, error } = await supabase.from("schedules").select(SCHEDULE_COLS).eq("id", input.scheduleId).maybeSingle();
         if (error) return Response.json({ error: error.message }, { status: 500 });
         s = sched as ScheduleRow | null;
-        if (!s || s.status === "deleted") return Response.json({ error: "일정을 찾지 못했어요 — 목록을 새로고침해 주세요" }, { status: 404 });
+        if (!s || s.status === "deleted") return Response.json({ error: "불러온 일정이 없어졌어요 — 돋보기를 다시 눌러 주세요" }, { status: 404 });
         if (!all && !isMine(s, user, await linkedMemberIds(user))) {
           return Response.json({ error: "내 일정만 신청할 수 있어요" }, { status: 403 });
         }

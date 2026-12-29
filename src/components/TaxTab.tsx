@@ -25,6 +25,13 @@
 //   → 이름·연락처를 적을 때 일정이 조회돼 뜨던 것(누르면 채워지고 금액·작성일자·품목도 따라오던 것)을 폼에서 뺌.
 //     이름·연락처 칸은 그대로 — 신청하면 서버가 같은 이름·연락처의 일정을 찾아 세무조회에 연결하는 건 전과 같음.
 //     서버의 조회(action 'lookup')는 남겨 둠(다시 넣으라고 하시면 화면만 되살리면 됨). 다시 넣자고 먼저 권하지 말 것.
+//   같은 날 저녁 대표님(고객 정보 칸 화면): "이름이랑 연락처 누르고 옆에 돋보기 버튼같은거 한개 만들어주고 누르면 조회 되게끔 … 내용 불러와지게끔
+//     … 이름이랑 연락처가 아예 동일해야되고 조금이라도 틀리면 불러오는거 안되게끔 … 내용이 바로 불러와지게끔 — 애매하게 목록 띄우고 이런거 말고"
+//   → 고객 연락처 칸 옆 돋보기(runLookup). 누르면 서버 action 'load' 가 적은 이름·연락처와 **똑같은** 일정 하나의 내용을 내려주고 그대로 칸에 채움:
+//       세금계산서 = 예약금·잔금·추가금(→ 합계) + 작성일자(청소한 날, 아직 안 지난 날이면 오늘 그대로) + 품목(시공 종류)
+//       현금영수증 = 총 거래금액(예약금 + 잔금 + 추가금) / 페이백 = 채울 칸 없음(일정을 찾았다는 표시만)
+//     목록·후보는 안 띄움. 적는 동안 저절로 조회하지 않음(전에 뺀 방식). 불러온 뒤 이름·연락처를 고치면 불러온 일정은 풀림(금액은 그대로 둠).
+//     신청할 때 불러온 일정 id 를 같이 보내 그 일정에 붙임 — 안 불러왔으면 전처럼 서버가 이름·연락처로 찾음. 링크 화면(user = null)에는 없음.
 //   같은 날 대표님: "청소앱 없는 사람을 위해서 그냥 링크도 만들어 줄 수 있어? 현금영수증 · 세금계산서 · 페이백 발행"
 //   → 로그인 없이 여는 화면 /tax (components/TaxPublic) 이 이 폼을 그대로 씀: user = null 이면 '링크 신청'.
 //     링크 신청은 넣기만 됨 — 신청 내역·취소·파일 보기 없음, 서버는 /api/tax-requests/public (일정을 찾았는지도 안 알려 줌).
@@ -35,7 +42,7 @@ import { Share } from "@capacitor/share";
 import { showAlert, showConfirm } from "@/lib/dialog";
 import { shrinkImage } from "@/lib/shrinkImage";
 import {
-  checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel, typeBizNumber, typePhone, taxVatOf, type TaxVatMode,
+  checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, isFullPhone, nameKey, parseAmount, purposeLabel, typeBizNumber, typePhone, taxVatOf, type TaxVatMode,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
   TAX_FILE_MAX_BYTES, TAX_IMAGE_TYPE_RE, TAX_VIEW_SECONDS, taxIssuedFileLabel, taxShareText, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType, taxAmountsLabel,
@@ -224,6 +231,13 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [sending, setSending] = useState(false);
 
   const phoneDigits = customerPhone.replace(/\D/g, "");
+  // 돋보기로 불러온 일정 (없으면 null) · 조회 상태 — 2026-12-29 대표님 "돋보기 버튼 … 내용이 바로 불러와지게끔"
+  const [loaded, setLoaded] = useState<{ id: string; date: string; service: string; deposit: number; balance: number; extra: number; count: number } | null>(null);
+  const [look, setLook] = useState<"" | "loading" | "need" | "none" | "error">("");
+  const lookKey = useRef(""); // 지금 기다리는 조회 (이름|번호) — 기다리는 사이 칸을 고치면 그 결과는 버림
+  const autoItem = useRef(""); // 조회가 채운 품목 · 작성일자 · 금액 — 직접 적은 값과 구분하려고
+  const autoDate = useRef("");
+  const autoFill = useRef<{ parts: string[]; amount: string } | null>(null);
 
   // 세금계산서 — 사업자등록증 첨부 (선택). 고르면 바로 올리고, 신청할 때 신청에 붙임
   const [cert, setCert] = useState<TaxFile | null>(null);
@@ -362,7 +376,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     setBizNumber(""); setBizName(""); setCeoName(""); setEmailId(""); setEmailHost(""); setBizAddress(""); setBizType(""); setBizItem("");
     setBankName(""); setAccountNumber(""); setAccountHolder("");
     setMemo(""); setFormErr(null);
+    setLoaded(null); setLook(""); lookKey.current = ""; autoItem.current = ""; autoDate.current = ""; autoFill.current = null;
   };
+  // 이름·연락처를 고치면 불러온 일정은 풀림 (채워 둔 금액은 그대로 — 신청할 때 서버가 적힌 이름·연락처로 다시 찾음)
+  const dropLoaded = () => { lookKey.current = ""; setLoaded(null); setLook(""); };
   const openMenu = (t: TaxRequestType) => { resetForm(); setOpenedAt(kstStamp()); setMode(t); };
   const goHome = () => { setFormErr(null); setMode("home"); };
   // 주소에 종류가 적혀 있으면(/tax?type=…) 처음부터 그 폼을 엶
@@ -418,6 +435,74 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     syncAmount([depositAmt, balanceAmt, extraAmt], vm);
   };
 
+  // ── 돋보기: 적은 이름·연락처와 똑같은 일정의 내용을 바로 불러옴 (목록 없음 · 한 글자라도 다르면 안 불러옴 — 서버 action 'load') ──
+  const runLookup = async () => {
+    if (look === "loading") return;
+    (document.activeElement as HTMLElement | null)?.blur?.(); // 키보드를 내려 채워진 칸이 보이게
+    const nm = customerName.trim();
+    if (nameKey(nm).length < 2 || !isFullPhone(phoneDigits)) { setLoaded(null); setLook("need"); return; }
+    const key = `${nameKey(nm)}|${phoneDigits}`;
+    lookKey.current = key;
+    setLoaded(null);
+    setLook("loading");
+    const r = await call<{ found: boolean; reason?: string; count?: number; schedule?: { id: string; date: string; service: string; deposit: number; balance: number; extra: number } }>(
+      { action: "load", name: nm, phone: phoneDigits }
+    );
+    if (lookKey.current !== key) return; // 기다리는 사이 이름·연락처를 고쳤으면 버림
+    if (!r.ok) { setLook("error"); return; }
+    const s = r.data.schedule;
+    // 앞서 다른 손님 것을 불러와 채워 둔 칸 — 그 뒤 손대지 않았으면 비움 (못 찾았는데 앞 손님 금액이 남아 있지 않게)
+    const undoFill = () => {
+      const a = autoFill.current;
+      if (a && type === "tax_invoice" && depositAmt === a.parts[0] && balanceAmt === a.parts[1] && extraAmt === a.parts[2]) {
+        setDepositAmt(""); setBalanceAmt(""); setExtraAmt(""); syncAmount(["", "", ""], vatMode);
+      }
+      if (a && type === "cash_receipt" && amount === a.amount) setAmount("");
+      if (dateTouched && writeDate === autoDate.current) setDateTouched(false);
+      if (autoItem.current && itemName === autoItem.current) setItemName("");
+      autoFill.current = null; autoDate.current = ""; autoItem.current = "";
+    };
+    if (!r.data.found || !s) {
+      if (r.data.reason === "need") { setLook("need"); return; }
+      undoFill();
+      setLook("none");
+      return;
+    }
+    setLoaded({ ...s, count: r.data.count ?? 1 });
+    setLook("");
+    const c = (n: number) => (n > 0 ? withCommas(String(n)) : "");
+    const sum = s.deposit + s.balance + s.extra;
+    if (sum <= 0) { undoFill(); return; } // 일정에 금액이 안 적혀 있음 — 찾았다는 표시만
+    if (type === "tax_invoice") {
+      const parts = [c(s.deposit), c(s.balance), c(s.extra)];
+      setDepositAmt(parts[0]); setBalanceAmt(parts[1]); setExtraAmt(parts[2]);
+      syncAmount(parts, vatMode);
+      autoFill.current = { parts, amount: "" };
+      // 작성일자 = 청소한 날. 아직 안 지난 날짜면(홈택스는 앞날로 못 끊음) 오늘 그대로 — 앞서 조회가 넣어 둔 날짜였으면 오늘로 되돌림
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s.date) && s.date <= today) { setWriteDate(s.date); setDateTouched(true); autoDate.current = s.date; }
+      else if (dateTouched && writeDate === autoDate.current) { setDateTouched(false); autoDate.current = ""; }
+      if (s.service && (!itemName.trim() || itemName === autoItem.current)) { setItemName(s.service); autoItem.current = s.service; }
+    } else if (type === "cash_receipt") {
+      const v = withCommas(String(sum));
+      setAmount(v);
+      autoFill.current = { parts: [], amount: v };
+    }
+  };
+  // 돋보기 아래 한 줄 — 무엇을 불러왔는지 / 왜 못 불러왔는지
+  const loadedText = (() => {
+    if (!loaded) return "";
+    const what = `${dayLabel(loaded.date)}${loaded.service ? ` ${loaded.service}` : ""} 일정`;
+    const sum = loaded.deposit + loaded.balance + loaded.extra;
+    const many = loaded.count > 1 ? ` (같은 이름·연락처 일정 ${loaded.count}건 중 오늘과 가장 가까운 날)` : "";
+    if (type === "payback") return `${what}을 찾았어요 — 금액·계좌는 직접 적어 주세요${many}`;
+    if (sum <= 0) return `${what}을 찾았어요 — 일정에 금액이 안 적혀 있어 금액은 직접 적어 주세요${many}`;
+    if (type === "cash_receipt") {
+      const parts = [loaded.deposit ? `예약금 ${num(loaded.deposit)}` : "", loaded.balance ? `잔금 ${num(loaded.balance)}` : "", loaded.extra ? `추가금 ${num(loaded.extra)}` : ""].filter(Boolean);
+      return `${what} — ${parts.join(" + ")}${parts.length > 1 ? ` = ${num(sum)}원` : "원"}을 총 거래금액에 넣었어요. 다르면 고쳐 주세요${many}`;
+    }
+    return `${what} 내용을 불러왔어요${many}`;
+  })();
+
   // 같은 연락처·같은 종류로 본사 확인 중인 내 신청 — 다시 넣으면 그 신청이 바뀜 (서버 규칙과 같은 안내)
   const openSame = phoneDigits.length >= 9
     ? requests.find((r) => r.status === "requested" && r.type === type && r.customerPhone === phoneDigits)
@@ -429,7 +514,8 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     if (type === "tax_invoice" && quoteBase > 0 && !vatMode) { setFormErr("부가세 포함 · 별도를 골라 주세요"); return; }
     if (type === "tax_invoice" && !writeDateValue) { setFormErr("작성일자를 골라 주세요"); return; }
     const raw = {
-      // 일정은 안 고름 — 서버가 이름·연락처로 찾아 붙임
+      // 돋보기로 불러온 일정이 있으면 그 일정에, 없으면 서버가 이름·연락처로 찾아 붙임
+      scheduleId: loaded?.id ?? "",
       type, customerName, customerPhone, amount, purpose,
       receiptNumber: receiptValue, selfIssue, taxFree,
       bizNumber, subBizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem,
@@ -503,7 +589,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     <input
       type="text"
       value={customerName}
-      onChange={(e) => setCustomerName(e.target.value.slice(0, 60))}
+      onChange={(e) => { setCustomerName(e.target.value.slice(0, 60)); dropLoaded(); }}
       placeholder="예약한 분 이름"
       className={ht ? HT_INPUT : inputCls}
     />
@@ -514,11 +600,50 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       inputMode="numeric"
       autoComplete="off"
       value={customerPhone}
-      onChange={(e) => typeWithDashes(e, typePhone, setCustomerPhone)}
+      onChange={(e) => typeWithDashes(e, typePhone, (v) => { setCustomerPhone(v); dropLoaded(); })}
+      onKeyDown={(e) => { if (e.key === "Enter" && user) { e.preventDefault(); runLookup(); } }}
+      enterKeyHint={user ? "search" : undefined}
       placeholder="010-0000-0000"
       className={ht ? HT_INPUT : inputCls}
     />
   );
+  // 연락처 칸 + 돋보기 (앱에서만 — 링크 화면에는 조회가 없음)
+  //   번호 칸이 번호 한 줄(약 8.8글자 폭)보다 좁아지는 폰(폭 320 · 글자 크게 보기)에서는 돋보기가 아랫줄로 내려가 가로로 넓어짐 — 번호가 잘리지 않게
+  const phoneWithLookup = !user ? phoneInput : (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <div className="grow-[999] basis-0 min-w-[8.8em] text-[15px]">{phoneInput}</div>
+      <button
+        type="button"
+        data-tax-lookup
+        onClick={runLookup}
+        disabled={look === "loading"}
+        aria-label="이름·연락처로 일정 내용 불러오기"
+        className="grow basis-10 h-10 rounded-md bg-blue-600 text-white flex items-center justify-center active:bg-blue-700 disabled:opacity-60"
+      >
+        {look === "loading" ? (
+          <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+        ) : (
+          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.4} aria-hidden>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.6-4.6M10.5 17.5a7 7 0 100-14 7 7 0 000 14z" />
+          </svg>
+        )}
+      </button>
+    </div>
+  );
+  const lookupMsg = !user ? null : loaded ? (
+    <div data-tax-lookup-msg="ok" className="text-[11.5px] leading-snug break-keep font-semibold text-emerald-700">✓ {loadedText}</div>
+  ) : look === "none" ? (
+    <div data-tax-lookup-msg="none" className="text-[11.5px] leading-snug break-keep font-semibold text-red-500">
+      이름·연락처가 똑같은 {scope === "all" ? "" : "내 "}일정이 없어요. 한 글자라도 다르면 안 불러와요.
+    </div>
+  ) : look === "need" ? (
+    <div data-tax-lookup-msg="need" className="text-[11.5px] leading-snug break-keep font-semibold text-red-500">이름과 연락처를 끝까지 적고 눌러 주세요.</div>
+  ) : look === "error" ? (
+    <div data-tax-lookup-msg="error" className="text-[11.5px] leading-snug break-keep font-semibold text-red-500">
+      불러오지 못했어요 — 잠시 뒤 다시 눌러 주세요. 그대로 적어서 신청해도 돼요.
+    </div>
+  ) : null;
+  const lookupNote = user ? "적고 돋보기를 누르면 일정 내용을 불러와요" : "청소 일정을 찾는 데 써요";
   // 금액 칸 (현금영수증 '총 거래금액' · 세금계산서 품목 '합계' · 페이백 금액)
   const amountInput = (
     <input
@@ -622,10 +747,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
               <HtRow label="구분"><span className="text-[12px] text-gray-500 break-keep">법인 · 일반은 본사에서 확인해요</span></HtRow>
             </HtTable>
 
-            <HtSection note="청소 일정을 찾는 데 써요">고객 정보</HtSection>
+            <HtSection note={lookupNote}>고객 정보</HtSection>
             <HtTable>
               <HtRow label="고객 이름" required>{nameInput}</HtRow>
-              <HtRow label="고객 연락처" required>{phoneInput}</HtRow>
+              <HtRow label="고객 연락처" required>{phoneWithLookup}{lookupMsg}</HtRow>
             </HtTable>
 
             <HtSection>거래정보 등록</HtSection>
@@ -705,10 +830,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
           <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-2">
             <div className="text-[17px] font-bold text-gray-900">전자세금계산서 발급</div>
 
-            <HtSection note="청소 일정을 찾는 데 써요">고객 정보</HtSection>
+            <HtSection note={lookupNote}>고객 정보</HtSection>
             <HtTable>
               <HtRow label="고객 이름" required>{nameInput}</HtRow>
-              <HtRow label="고객 연락처" required>{phoneInput}</HtRow>
+              <HtRow label="고객 연락처" required>{phoneWithLookup}{lookupMsg}</HtRow>
               {/* 2026-12-29 대표님: "이름 연락처 밑에 예약금 잔금 추가금 이렇게 3개 기록하고 바로 밑에 견적금액 총합 얼만지 계산되게끔" */}
               <HtRow label="예약금">{moneyRow(depositAmt, typeQuote(setDepositAmt, 0))}</HtRow>
               <HtRow label="잔금">{moneyRow(balanceAmt, typeQuote(setBalanceAmt, 1))}</HtRow>
@@ -919,14 +1044,16 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
         {mode === "payback" && (
           <>
             <div className="bg-white rounded-xl border border-blue-200 p-3 space-y-3">
-              <div className="grid grid-cols-2 gap-2">
+              {/* 돋보기가 들어가 연락처 칸이 좁아지지 않게, 앱에서는 이름 · 연락처를 위아래로 (링크 화면은 예전처럼 나란히) */}
+              <div className={user ? "space-y-2" : "grid grid-cols-2 gap-2"}>
                 <div>
                   <label className={labelCls}>고객 이름</label>
                   {nameInput}
                 </div>
                 <div>
                   <label className={labelCls}>고객 연락처</label>
-                  {phoneInput}
+                  {phoneWithLookup}
+                  {lookupMsg && <div className="mt-1">{lookupMsg}</div>}
                 </div>
               </div>
             </div>

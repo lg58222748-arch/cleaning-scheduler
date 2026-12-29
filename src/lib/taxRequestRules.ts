@@ -423,6 +423,49 @@ export function customerFromNote(note: string): { name: string; phone: string; d
   };
 }
 
+// ── 돋보기 조회 — 적은 이름·연락처와 '똑같은' 일정만 ──
+//   2026-12-29 대표님: "이름이랑 연락처 누르고 옆에 돋보기 버튼 … 누르면 조회 … 이름이랑 연락처가 아예 동일해야되고
+//   조금이라도 틀리면 불러오는거 안되게끔"
+//   같다고 보는 것은 적는 모양 차이뿐 — 띄어쓰기 · 끝의 '님' · 번호 사이 구분 기호(- . 빈칸). 글자·숫자가 하나라도 다르면 다른 사람.
+/** 끝까지 적은 전화번호인지 — 010 은 11자리, 그 밖(지역번호·070·예전 011 등)은 0으로 시작하는 9~11자리 */
+export const isFullPhone = (digits: string) => /^010\d{8}$|^0(?!10)\d{8,10}$/.test(digits);
+
+/** 본문 '연락처' 줄에 적힌 번호 전부(두 개 적어 둔 일정도 있음) — 그 줄에 없으면 본문에 처음 나오는 휴대폰 번호 */
+export function customerPhonesOfNote(note: string): string[] {
+  const text = String(note || "");
+  const line = text.match(/^[ \t]*3\)[ \t]*연락처[ \t]*[:：][ \t]*(.*)$/m)?.[1] ?? "";
+  const onLine = (line.match(/0\d{1,2}[-., ~]{0,3}\d{3,4}[-., ~]{0,3}\d{4}/g) ?? []).map(digitsOf);
+  if (onLine.length) return [...new Set(onLine)];
+  const first = text.match(/01[016789][-., ~]{0,3}\d{3,4}[-., ~]{0,3}\d{4}/)?.[0];
+  return first ? [digitsOf(first)] : [];
+}
+
+/** 일정에 적힌 고객 이름으로 보는 것 — 통째로 · 괄호 메모 앞까지("홍길동 (배우자 …)") · '/' ',' 로 나눠 적은 이름 각각.
+ *  (최근 일정의 97%는 이름만 적혀 있고, 나머지는 이런 메모가 붙어 있음 — 2026-12-29 확인) */
+export function customerNameKeys(rawName: unknown): string[] {
+  const s = String(rawName ?? "");
+  const head = s.split(/[(（\[]/)[0];
+  const clean = (p: string) => nameKey(p.replace(/[?？!.~\s]+$/g, ""));
+  return [...new Set([s, head, ...head.split(/[\/,，·&+]/)].map(clean).filter((k) => k.length >= 2))];
+}
+
+/** 그 일정이 적은 이름·연락처와 똑같은 고객 것인지. saved = 정산에 저장된 고객 이름·연락처(있으면 그것과 같아도 됨) */
+export function isExactCustomer(note: string, saved: { name?: string; phone?: string } | null | undefined, name: string, phone: string): boolean {
+  const key = nameKey(name);
+  const digits = digitsOf(phone);
+  if (key.length < 2 || !isFullPhone(digits)) return false;
+  const names = [...customerNameKeys(customerFromNote(note).name), ...customerNameKeys(saved?.name)];
+  const phones = [...customerPhonesOfNote(note), digitsOf(saved?.phone)].filter(Boolean);
+  return names.includes(key) && phones.includes(digits);
+}
+
+/** 일정 제목 끝의 시공 종류("…/입주청소") — 세금계산서 품목 칸에 넣을 말. 없거나 길면 "" */
+export function serviceOfTitle(title: string): string {
+  const t = String(title || "");
+  const last = t.includes("/") ? t.split("/").pop()?.trim() || "" : "";
+  return last && last.length <= 20 && !/[\[\]]/.test(last) ? last : "";
+}
+
 /** 같은 일정에 이미 들어온 신청 중 '아직 처리 전' 같은 종류 — 새로 넣지 않고 그 신청을 고침 */
 export function findOpenRequest(list: TaxRequest[], scheduleId: string, type: TaxRequestType): TaxRequest | undefined {
   return list.find((r) => r.scheduleId === scheduleId && r.type === type && r.status === "requested");

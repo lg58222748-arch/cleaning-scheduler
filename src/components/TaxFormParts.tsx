@@ -20,8 +20,9 @@ export function HtSection({ children, note }: { children: ReactNode; note?: Reac
   return (
     <div className="flex items-center gap-1.5 pt-1.5">
       <span className="shrink-0 w-[11px] h-[11px] rounded-full border-[3px] border-blue-500 bg-white" aria-hidden />
-      <span className="text-[15px] font-bold text-gray-900">{children}</span>
-      {note && <span className="text-[11px] text-gray-400">{note}</span>}
+      {/* 제목은 한 줄로 — 좁은 폰에서 옆 설명이 길면 설명 쪽이 줄바꿈됨 ("고객 정 / 보"로 쪼개지지 않게) */}
+      <span className="shrink-0 whitespace-nowrap text-[15px] font-bold text-gray-900">{children}</span>
+      {note && <span className="min-w-0 text-[11px] leading-tight text-gray-400 break-keep">{note}</span>}
     </div>
   );
 }
