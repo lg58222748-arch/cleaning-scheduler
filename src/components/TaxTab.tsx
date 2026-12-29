@@ -14,7 +14,11 @@
 //   이어서(홈택스 발급 화면 두 장): "현금영수증은 1번 이미지, 세금계산서는 2번 이미지로 … 팀장들이 실제로 세금계산서 현금영수증 입력하는 것처럼"
 //   → 현금영수증·세금계산서 폼을 홈택스 발급 화면과 같은 칸·순서·색으로(조각은 TaxFormParts). 맨 위 '고객 정보'만 우리 앱 칸(일정 찾기).
 //     현금영수증: 공급사업자 정보 → 거래정보 등록(거래일자·승인번호·자진발급 여부·용도구분·거래유형·발급수단번호·총 거래금액·공급가액·부가세·메모) → 발급요청.
-//     세금계산서: 공급자 → 공급받는자 → 작성일자·비고·합계금액/공급가액/세액 → 품목 한 줄 → 이 금액을 (청구/영수) 함 → 발급하기.
+//     세금계산서: 고객 정보(이름·연락처·예약금·잔금·추가금·견적금액 총합)·작성일자·비고·합계금액/공급가액/세액 → 품목 한 줄 → 이 금액을 (청구/영수) 함
+//       → 공급자 → 공급받는자 → 발급하기.
+//       (처음엔 홈택스처럼 공급자·공급받는자가 위였음. 같은 날 대표님: "이름 연락처 밑에 예약금 잔금 추가금 이렇게 3개 기록하고 바로 밑에
+//        견적금액 총합 얼만지 계산되게끔 … 2번 이미지 부분(작성일자~청구/영수)을 고객이름 연락처랑 붙여봐" → 금액 부분을 위로 올려 한 표로 붙임.
+//        예약금·잔금·추가금은 안 적어도 되는 기록 칸, 견적금액 총합 = 셋의 합. 발행 금액(품목 '합계')은 따로 적음 — 총합을 합계에 자동으로 넣지 않음.)
 //     공급가액·세액은 합계를 적으면 자동. 단추 이름은 홈택스와 같지만 누르면 본사로 '신청'이 들어감(발급은 본사가 함).
 //   페이백은 홈택스 화면이 아니라 예전 모양 그대로.
 //   같은 날 대표님(고객 정보 칸 화면): "일단 조회 기능 없애봐 이거 넣으니까 오류 나는 것도 있는 듯"
@@ -34,7 +38,7 @@ import {
   checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
   TAX_FILE_MAX_BYTES, TAX_IMAGE_TYPE_RE, TAX_VIEW_SECONDS, taxIssuedFileLabel, taxShareText, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
-  type CashReceiptPurpose, type TaxRequest, type TaxRequestType,
+  type CashReceiptPurpose, type TaxRequest, type TaxRequestType, taxAmountsLabel,
 } from "@/lib/taxRequestRules";
 import { HtCols, HtRadio, HtRow, HtSection, HtTable, HT_BTN_LINE, HT_BTN_MAIN, HT_FIXED, HT_INPUT } from "@/components/TaxFormParts";
 
@@ -167,6 +171,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [amount, setAmount] = useState("");
+  // 세금계산서 — 고객 이름·연락처 아래 예약금·잔금·추가금 (견적금액 총합 = 셋의 합, 2026-12-29 대표님)
+  const [depositAmt, setDepositAmt] = useState("");
+  const [balanceAmt, setBalanceAmt] = useState("");
+  const [extraAmt, setExtraAmt] = useState("");
   const [purpose, setPurpose] = useState<CashReceiptPurpose>("income");
   // 현금영수증 — 홈택스 '거래정보 등록' 칸
   const [openedAt, setOpenedAt] = useState(""); // 폼을 연 시각 (거래일자 칸에 보여 줌)
@@ -328,7 +336,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
 
   const resetForm = () => {
     dropCert(cert); setCert(null);
-    setCustomerName(""); setCustomerPhone(""); setAmount("");
+    setCustomerName(""); setCustomerPhone(""); setAmount(""); setDepositAmt(""); setBalanceAmt(""); setExtraAmt("");
     setPurpose("income"); setSelfIssue(false); setTaxFree(false); setReceiptNumber(""); setNumTouched(false);
     setWriteDate(""); setDateTouched(false); setItemName(""); setChargeType("receipt"); setSubBizNumber("");
     setBizNumber(""); setBizName(""); setCeoName(""); setEmailId(""); setEmailHost(""); setBizAddress(""); setBizType(""); setBizItem("");
@@ -363,6 +371,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     if (t.includes("@")) { const [a, b] = t.split("@"); setEmailId(a); if (b) setEmailHost(b.slice(0, 60)); } else setEmailId(t);
   };
   const split = taxSplit(parseAmount(amount), mode === "cash_receipt" && taxFree);
+  const quoteTotal = parseAmount(depositAmt) + parseAmount(balanceAmt) + parseAmount(extraAmt); // 견적금액 총합
 
   // 같은 연락처·같은 종류로 본사 확인 중인 내 신청 — 다시 넣으면 그 신청이 바뀜 (서버 규칙과 같은 안내)
   const openSame = phoneDigits.length >= 9
@@ -379,6 +388,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       receiptNumber: receiptValue, selfIssue, taxFree,
       bizNumber, subBizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem,
       writeDate: writeDateValue, itemName, chargeType,
+      depositAmount: depositAmt, balanceAmount: balanceAmt, extraAmount: extraAmt,
       bizCert: type === "tax_invoice" ? cert ?? undefined : undefined,
       bankName, accountNumber, accountHolder, memo,
     };
@@ -394,7 +404,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
         : v.type === "payback"
           ? `${taxNumberLabel(v)}\n`
           : `${v.bizName ? `${v.bizName} · ` : ""}${fmtBizNumber(v.bizNumber || "")}\n` +
-            `작성일자 ${v.writeDate || "-"}${v.itemName ? ` · ${v.itemName}` : ""}${v.chargeType ? ` · ${chargeTypeLabel(v.chargeType)}` : ""}\n${v.bizCert ? "사업자등록증 첨부\n" : ""}`) +
+            `작성일자 ${v.writeDate || "-"}${v.itemName ? ` · ${v.itemName}` : ""}${v.chargeType ? ` · ${chargeTypeLabel(v.chargeType)}` : ""}\n${taxAmountsLabel(v) ? `${taxAmountsLabel(v)}\n` : ""}${v.bizCert ? "사업자등록증 첨부\n" : ""}`) +
       (openSame ? "\n앞서 넣은 같은 신청이 이 내용으로 바뀌어요.\n" : "") +
       "\n본사에 신청할까요?";
     if (!(await showConfirm(summary))) return;
@@ -473,6 +483,13 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       placeholder="0"
       className={ht ? `${HT_INPUT} text-right font-semibold` : `${inputCls} pr-9 text-right font-semibold`}
     />
+  );
+  // 예약금·잔금·추가금 칸 (세금계산서 고객 정보 아래)
+  const moneyRow = (value: string, set: (v: string) => void) => (
+    <div className="flex items-center gap-1.5">
+      <input type="text" inputMode="numeric" value={value} onChange={(e) => set(withCommas(e.target.value))} placeholder="0" className={`${HT_INPUT} text-right`} />
+      <span className="shrink-0 text-[13px] text-gray-600">원</span>
+    </div>
   );
   const notices = (
     <>
@@ -646,7 +663,73 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
             <HtTable>
               <HtRow label="고객 이름" required>{nameInput}</HtRow>
               <HtRow label="고객 연락처" required>{phoneInput}</HtRow>
+              {/* 2026-12-29 대표님: "이름 연락처 밑에 예약금 잔금 추가금 이렇게 3개 기록하고 바로 밑에 견적금액 총합 얼만지 계산되게끔" */}
+              <HtRow label="예약금">{moneyRow(depositAmt, setDepositAmt)}</HtRow>
+              <HtRow label="잔금">{moneyRow(balanceAmt, setBalanceAmt)}</HtRow>
+              <HtRow label="추가금">{moneyRow(extraAmt, setExtraAmt)}</HtRow>
+              <HtRow label="견적금액 총합">
+                <div className="flex items-baseline justify-end gap-1.5 px-1">
+                  <b data-quote-total className="text-[17px] text-gray-900">{num(quoteTotal)}</b>
+                  <span className="text-[13px] text-gray-600">원</span>
+                </div>
+                <div className="text-[11px] text-gray-400 text-right leading-snug">예약금 + 잔금 + 추가금 (자동 계산)</div>
+              </HtRow>
+              {/* 2026-12-29 대표님 "2번 이미지 부분을 고객이름 연락처랑 붙여봐" → 작성일자·비고·합계금액을 같은 표에 이어 붙임.
+                  폼 순서: 고객 정보·금액·작성일자·비고·합계금액 → 품목 → 청구/영수 → 공급자 → 공급받는자 */}
+              <HtRow label="작성일자" required>
+                <input
+                  type="date"
+                  value={writeDateValue}
+                  onChange={(e) => { setDateTouched(true); setWriteDate(e.target.value); }}
+                  className={HT_INPUT}
+                />
+                <div className="text-[11px] text-gray-500 leading-snug break-keep">
+                  ⓘ 작성일자는 공급 연월일을 의미함 (청소한 날)
+                </div>
+              </HtRow>
+              <HtRow label="비고">
+                <input
+                  type="text"
+                  value={memo}
+                  onChange={(e) => setMemo(e.target.value.slice(0, 300))}
+                  placeholder="본사에 전할 말도 여기에"
+                  className={HT_INPUT}
+                />
+              </HtRow>
+              <HtCols cols="1fr 1fr 1fr" head>{["합계금액", "공급가액", "세액"]}</HtCols>
+              <HtCols cols="1fr 1fr 1fr">{[<b key="t">{num(parseAmount(amount))}</b>, num(split.supply), num(split.vat)]}</HtCols>
             </HtTable>
+
+            <div className="text-[11px] text-gray-500 leading-snug break-keep">
+              ※ 아래 &apos;품목&apos;의 &apos;월 · 일&apos;은 위 &apos;작성일자&apos;가 자동 반영됩니다. &apos;합계&apos;를 적으면 공급가액과 세액이 자동으로 계산됩니다.
+            </div>
+            <HtTable>
+              <HtCols cols="46px 46px 1fr" head>{["월", "일", "품목"]}</HtCols>
+              <HtCols cols="46px 46px 1fr">
+                {[
+                  <span key="m" className="text-gray-600">{writeDateValue ? Number(writeDateValue.slice(5, 7)) : ""}</span>,
+                  <span key="d" className="text-gray-600">{writeDateValue ? Number(writeDateValue.slice(8, 10)) : ""}</span>,
+                  <input
+                    key="i"
+                    type="text"
+                    value={itemName}
+                    onChange={(e) => setItemName(e.target.value.slice(0, 60))}
+                    placeholder="예) 입주청소"
+                    className={HT_INPUT}
+                  />,
+                ]}
+              </HtCols>
+              <HtCols cols="1.2fr 1fr 0.9fr" head>{["합계", "공급가액", "세액"]}</HtCols>
+              <HtCols cols="1.2fr 1fr 0.9fr">{[<div key="a" className="w-full">{amountInput}</div>, num(split.supply), num(split.vat)]}</HtCols>
+            </HtTable>
+
+            <div className="flex items-center justify-end gap-1.5 text-[14px] text-gray-900">
+              <span>이 금액을 (</span>
+              <HtRadio name="tax-charge" value={chargeType} options={[["charge", "청구"], ["receipt", "영수"]]} onChange={setChargeType} />
+              <span>) 함</span>
+            </div>
+            <div className="text-[11px] text-gray-400 text-right leading-snug break-keep">이미 받은 돈이면 영수 · 아직 안 받은 돈이면 청구</div>
+
 
             <div className="pt-1.5">
               <HtTable tone="red" side="공급자">
@@ -755,63 +838,6 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                 </select>
               </HtRow>
             </HtTable>
-
-            <div className="pt-1.5">
-              <HtTable>
-                <HtRow label="작성일자" required>
-                  <input
-                    type="date"
-                    value={writeDateValue}
-                    onChange={(e) => { setDateTouched(true); setWriteDate(e.target.value); }}
-                    className={HT_INPUT}
-                  />
-                  <div className="text-[11px] text-gray-500 leading-snug break-keep">
-                    ⓘ 작성일자는 공급 연월일을 의미함 (청소한 날)
-                  </div>
-                </HtRow>
-                <HtRow label="비고">
-                  <input
-                    type="text"
-                    value={memo}
-                    onChange={(e) => setMemo(e.target.value.slice(0, 300))}
-                    placeholder="본사에 전할 말도 여기에"
-                    className={HT_INPUT}
-                  />
-                </HtRow>
-                <HtCols cols="1fr 1fr 1fr" head>{["합계금액", "공급가액", "세액"]}</HtCols>
-                <HtCols cols="1fr 1fr 1fr">{[<b key="t">{num(parseAmount(amount))}</b>, num(split.supply), num(split.vat)]}</HtCols>
-              </HtTable>
-            </div>
-
-            <div className="text-[11px] text-gray-500 leading-snug break-keep">
-              ※ 아래 &apos;품목&apos;의 &apos;월 · 일&apos;은 위 &apos;작성일자&apos;가 자동 반영됩니다. &apos;합계&apos;를 적으면 공급가액과 세액이 자동으로 계산됩니다.
-            </div>
-            <HtTable>
-              <HtCols cols="46px 46px 1fr" head>{["월", "일", "품목"]}</HtCols>
-              <HtCols cols="46px 46px 1fr">
-                {[
-                  <span key="m" className="text-gray-600">{writeDateValue ? Number(writeDateValue.slice(5, 7)) : ""}</span>,
-                  <span key="d" className="text-gray-600">{writeDateValue ? Number(writeDateValue.slice(8, 10)) : ""}</span>,
-                  <input
-                    key="i"
-                    type="text"
-                    value={itemName}
-                    onChange={(e) => setItemName(e.target.value.slice(0, 60))}
-                    placeholder="예) 입주청소"
-                    className={HT_INPUT}
-                  />,
-                ]}
-              </HtCols>
-              <HtCols cols="1.2fr 1fr 0.9fr" head>{["합계", "공급가액", "세액"]}</HtCols>
-              <HtCols cols="1.2fr 1fr 0.9fr">{[<div key="a" className="w-full">{amountInput}</div>, num(split.supply), num(split.vat)]}</HtCols>
-            </HtTable>
-
-            <div className="flex items-center justify-end gap-1.5 text-[14px] text-gray-900">
-              <span>이 금액을 (</span>
-              <HtRadio name="tax-charge" value={chargeType} options={[["charge", "청구"], ["receipt", "영수"]]} onChange={setChargeType} />
-              <span>) 함</span>
-            </div>
-            <div className="text-[11px] text-gray-400 text-right leading-snug break-keep">이미 받은 돈이면 영수 · 아직 안 받은 돈이면 청구</div>
 
             {notices}
             <div className="flex items-center justify-between pt-1.5">
@@ -947,6 +973,9 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                   <div className="mt-0.5 text-xs text-gray-600 break-words">
                     {[r.writeDate ? `작성일자 ${dayLabel(r.writeDate)}` : "", r.itemName || "", chargeTypeLabel(r.chargeType)].filter(Boolean).join(" · ")}
                   </div>
+                )}
+                {r.type === "tax_invoice" && taxAmountsLabel(r) && (
+                  <div className="mt-0.5 text-xs text-gray-600 break-words">{taxAmountsLabel(r)}</div>
                 )}
                 <div className="mt-0.5 text-xs text-gray-600 break-words">
                   고객 {r.customerName}{r.customerPhone ? ` · ${fmtPhoneNumber(r.customerPhone)}` : ""}

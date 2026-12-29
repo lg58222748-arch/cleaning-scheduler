@@ -114,6 +114,11 @@ export interface TaxRequest {
   writeDate?: string; // 작성일자 YYYY-MM-DD (공급 연월일)
   itemName?: string; // 품목
   chargeType?: TaxChargeType; // 이 금액을 (청구 | 영수) 함
+  // 고객 정보 아래에 적는 예약금·잔금·추가금 — 견적금액 총합 = 셋의 합 (발행 금액 amount 와는 따로 적는 기록)
+  //   2026-12-29 대표님: "이름 연락처 밑에 예약금 잔금 추가금 이렇게 3개 기록하고 바로 밑에 견적금액 총합 얼만지 계산되게끔"
+  depositAmount?: number;
+  balanceAmount?: number;
+  extraAmount?: number;
   bizCert?: TaxFile; // 사업자등록증 첨부 (선택)
   issuedFiles?: TaxFile[]; // 본사가 발행 뒤 붙인 발행본 (현금영수증·세금계산서 / 페이백은 보낸 내역) — 신청자가 앱에서 봄
   // 페이백 — 돈 받을 계좌
@@ -142,7 +147,7 @@ export type TaxRequestInput = Pick<
   TaxRequest,
   | "scheduleId" | "type" | "amount" | "customerName" | "customerPhone" | "purpose" | "receiptNumber" | "selfIssue" | "taxFree"
   | "bizNumber" | "bizName" | "ceoName" | "email" | "bizAddress" | "bizType" | "bizItem" | "bizCert"
-  | "subBizNumber" | "writeDate" | "itemName" | "chargeType"
+  | "subBizNumber" | "writeDate" | "itemName" | "chargeType" | "depositAmount" | "balanceAmount" | "extraAmount"
   | "bankName" | "accountNumber" | "accountHolder" | "memo"
 >;
 
@@ -263,16 +268,31 @@ export function checkTaxRequestInput(
   if (writeDate && !isYmd(writeDate)) return { ok: false, error: "작성일자를 확인해 주세요" };
   const itemName = textOf(raw.itemName, 60);
   const chargeType: TaxChargeType | undefined = raw.chargeType === "charge" ? "charge" : raw.chargeType === "receipt" ? "receipt" : undefined;
+  // 예약금·잔금·추가금 — 안 적어도 됨(0). 적은 것만 기록
+  const depositAmount = parseAmount(raw.depositAmount), balanceAmount = parseAmount(raw.balanceAmount), extraAmount = parseAmount(raw.extraAmount);
+  if (Math.max(depositAmount, balanceAmount, extraAmount) > TAX_AMOUNT_MAX) return { ok: false, error: "예약금 · 잔금 · 추가금이 너무 커요 — 다시 확인해 주세요" };
   if (amountError) return { ok: false, error: amountError };
   return {
     ok: true,
     value: {
+      ...(depositAmount ? { depositAmount } : {}), ...(balanceAmount ? { balanceAmount } : {}), ...(extraAmount ? { extraAmount } : {}),
       scheduleId, type, amount, customerName, customerPhone, bizNumber, bizName, ceoName, email,
       bizAddress: textOf(raw.bizAddress, 160), bizType: textOf(raw.bizType, 60), bizItem: textOf(raw.bizItem, 60), memo,
       ...(bizCert ? { bizCert } : {}),
       ...(subBizNumber ? { subBizNumber } : {}), ...(writeDate ? { writeDate } : {}), ...(itemName ? { itemName } : {}), ...(chargeType ? { chargeType } : {}),
     },
   };
+}
+
+/** 세금계산서 신청에 적은 예약금·잔금·추가금의 합 = 견적금액 총합 (하나도 안 적었으면 0) */
+export const taxQuoteTotal = (r: Pick<TaxRequest, "depositAmount" | "balanceAmount" | "extraAmount">): number =>
+  (r.depositAmount || 0) + (r.balanceAmount || 0) + (r.extraAmount || 0);
+/** '예약금 170,000 · 잔금 458,000 · 추가금 0 → 견적 총합 628,000원' — 하나도 안 적었으면 "" */
+export function taxAmountsLabel(r: Pick<TaxRequest, "depositAmount" | "balanceAmount" | "extraAmount">): string {
+  const total = taxQuoteTotal(r);
+  if (!total) return "";
+  const n = (x?: number) => (x || 0).toLocaleString("ko-KR");
+  return `예약금 ${n(r.depositAmount)} · 잔금 ${n(r.balanceAmount)} · 추가금 ${n(r.extraAmount)} → 견적 총합 ${n(total)}원`;
 }
 
 export function taxTypeLabel(t: TaxRequestType): string {
