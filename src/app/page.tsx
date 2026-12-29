@@ -1884,6 +1884,8 @@ export default function Home() {
       {/* Bottom tab bar - mobile style */}
       <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 z-40" style={{ paddingBottom: "var(--safe-bottom)" }}>
         <div className="flex items-center justify-around h-14 max-w-lg mx-auto">
+          {/* 탭 순서 — 2026-12-29 대표님: "관리가 제일 오른쪽으로 가야지 — 영업 배정 달력 세무 후기 사용자 관리 순서로"
+              (활동범위는 말씀에 없어서 앞서 정한 대로 관리 바로 앞에 둠. 처음엔 "후기 세무 오른쪽으로"를 관리 뒤로 읽어 잘못 옮겼었음) */}
           {/* 영업 */}
           {canSales && (
             <button
@@ -1927,6 +1929,36 @@ export default function Home() {
             <span className="text-xs font-medium">달력</span>
           </button>
 
+          {/* 세무 */}
+          {canTax && (
+            <button
+              onClick={() => switchTab("tax")}
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
+                activeTab === "tax" ? "text-blue-500" : "text-gray-400"
+              }`}
+            >
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "tax" ? 2.5 : 1.5} d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z" />
+              </svg>
+              <span className="text-[10px] font-medium">세무</span>
+            </button>
+          )}
+
+          {/* 후기 */}
+          {canReviews && (
+            <button
+              onClick={() => switchTab("reviews")}
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
+                activeTab === "reviews" ? "text-blue-500" : "text-gray-400"
+              }`}
+            >
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "reviews" ? 2.5 : 1.5} d="M11.48 3.5a.56.56 0 011.04 0l2.13 4.98a.56.56 0 00.47.34l5.38.43c.5.04.7.66.32.98l-4.1 3.51a.56.56 0 00-.18.56l1.25 5.26a.56.56 0 01-.84.61l-4.6-2.81a.56.56 0 00-.59 0l-4.6 2.81a.56.56 0 01-.84-.61l1.25-5.26a.56.56 0 00-.18-.56l-4.1-3.51a.56.56 0 01.32-.98l5.38-.43a.56.56 0 00.47-.34l2.13-4.98z" />
+              </svg>
+              <span className="text-[10px] font-medium">후기</span>
+            </button>
+          )}
+
           {/* 사용자 */}
           <button
             onClick={() => switchTab("members")}
@@ -1940,7 +1972,7 @@ export default function Home() {
             <span className="text-[10px] font-medium">사용자</span>
           </button>
 
-          {/* 활동범위 — 2026-12-29 대표님: "활동범위 관리 앞으로 옮겨" → 관리 바로 앞 (그 뒤 후기·세무는 맨 오른쪽으로 옮김) */}
+          {/* 활동범위 — 2026-12-29 대표님: "활동범위 관리 앞으로 옮겨" → 관리 바로 앞 */}
           <button
             onClick={() => switchTab("area")}
             className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
@@ -1967,37 +1999,6 @@ export default function Home() {
             </svg>
             <span className="text-xs font-medium">{canManageAdvanced ? "관리" : "더보기"}</span>
           </button>
-          )}
-
-          {/* 후기 · 세무 — 2026-12-29 대표님: "여기서 후기 세무 오른쪽으로 옮겨줘" → 맨 오른쪽(관리 뒤)으로. 순서: … 사용자 · 활동범위 · 관리 · 후기 · 세무 */}
-          {/* 후기 */}
-          {canReviews && (
-            <button
-              onClick={() => switchTab("reviews")}
-              className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
-                activeTab === "reviews" ? "text-blue-500" : "text-gray-400"
-              }`}
-            >
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "reviews" ? 2.5 : 1.5} d="M11.48 3.5a.56.56 0 011.04 0l2.13 4.98a.56.56 0 00.47.34l5.38.43c.5.04.7.66.32.98l-4.1 3.51a.56.56 0 00-.18.56l1.25 5.26a.56.56 0 01-.84.61l-4.6-2.81a.56.56 0 00-.59 0l-4.6 2.81a.56.56 0 01-.84-.61l1.25-5.26a.56.56 0 00-.18-.56l-4.1-3.51a.56.56 0 01.32-.98l5.38-.43a.56.56 0 00.47-.34l2.13-4.98z" />
-              </svg>
-              <span className="text-[10px] font-medium">후기</span>
-            </button>
-          )}
-
-          {/* 세무 */}
-          {canTax && (
-            <button
-              onClick={() => switchTab("tax")}
-              className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
-                activeTab === "tax" ? "text-blue-500" : "text-gray-400"
-              }`}
-            >
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "tax" ? 2.5 : 1.5} d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z" />
-              </svg>
-              <span className="text-[10px] font-medium">세무</span>
-            </button>
           )}
         </div>
       </nav>
