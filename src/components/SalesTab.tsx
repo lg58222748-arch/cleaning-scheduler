@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { showAlert, showConfirm } from "@/lib/dialog";
 import { addUnassignedSchedule } from "@/lib/api";
+import { missingCustomerInfo, fillCustomerLines } from "@/lib/customerInfoCheck";
 
 interface SalesTabProps {
   userName: string;
@@ -1262,10 +1263,35 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
     return true;
   }
 
+  // 고객 기본 정보 검사 — 성함·주소·연락처가 빠진 채로는 "예약 확정"·"캘린더 저장" 둘 다 막는다.
+  // 유효하면 true, 알럿 띄우고 false 반환.
+  async function validateCustomerInfo(): Promise<boolean> {
+    const missing = missingCustomerInfo({ name: parsedName, addr: parsedAddr, phone: parsedPhone });
+    if (missing.length === 0) return true;
+    await showAlert(`아래 항목이 비어 있어 저장할 수 없습니다.\n\n${missing.join("\n")}\n\n"파싱 결과 확인 · 수정" 칸에 입력한 뒤 다시 눌러주세요.`);
+    return false;
+  }
+
+  // 일정 본문에 들어갈 최종 확정 메시지 — 칸에는 적었는데 메시지의 성함·주소·연락처 줄이 비어 있으면 채워서 돌려준다
+  // (칸을 고쳐도 메시지는 "↻ 갱신" 전엔 안 바뀌어서, 칸만 채우고 저장하면 본문엔 빈칸으로 남던 것 방지).
+  // 그 줄 자체가 메시지에 없으면 알럿 띄우고 null.
+  async function finalConfirmMsg(): Promise<string | null> {
+    const { text, absent } = fillCustomerLines(confirmMsg, { name: parsedName, addr: parsedAddr, phone: parsedPhone });
+    if (absent.length > 0) {
+      await showAlert(`최종 확정 메시지에 아래 줄이 없어 저장할 수 없습니다.\n\n${absent.join("\n")}\n\n메시지 위 "↻ 갱신"을 눌러 다시 만든 뒤 진행해주세요.`);
+      return null;
+    }
+    if (text !== confirmMsg) setConfirmMsg(text);
+    return text;
+  }
+
   async function handleConfirm() {
     // 캘린더 저장 직전에 다시 한 번 검증 (위 "예약 확정" 버튼에서 이미 통과했어도
     // 사용자가 copy 5단계 도중에 시간대/날짜를 다시 "선택"으로 돌릴 수 있으므로)
+    if (!(await validateCustomerInfo())) return;
     if (!(await validateSchedules())) return;
+    const finalMsg = await finalConfirmMsg();
+    if (finalMsg === null) return;
 
     // 날짜 검증: 확정 메시지의 날짜와 일정 날짜 비교
     if (parsedWishDate && schedules.length > 0) {
@@ -1299,7 +1325,7 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
         date: sched.date,
         startTime: sched.time === "오전" ? "07:00" : sched.time === "오후" ? "13:00" : "09:00",
         endTime: sched.time === "오전" ? "12:00" : sched.time === "오후" ? "18:00" : "18:00",
-        note: `원래제목: ${calOriginal}\n${confirmMsg}`,
+        note: `원래제목: ${calOriginal}\n${finalMsg}`,
         depositAccount: activeConfirm.depositAccount, // 예약금 안내에서 고른 계좌 (CRM 세무조회 표시용)
       });
       // 중복/실패로 저장 안 된 건 사용자에게 알림 (이전엔 조용히 넘어가서 "저장했는데 안 보임" 발생)
@@ -1750,7 +1776,9 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
                   <button onClick={async () => {
                     // "예약 확정" 버튼 눌렀을 때도 먼저 검증 — 복사 단계까지 간 뒤에야
                     // 막혀서 당황하는 상황 방지.
+                    if (!(await validateCustomerInfo())) return; // 성함·주소·연락처 누락이면 여기서 막음
                     if (!(await validateSchedules())) return;
+                    if ((await finalConfirmMsg()) === null) return; // 고객에게 복사해 보낼 메시지에도 빠진 줄이 없게
                     setConfirmed(true); setPostDone([]);
                   }}
                     className="w-full py-3 rounded-xl text-sm font-bold text-white" style={{ background: "linear-gradient(135deg, #1a6b3c, #22874c)" }}>
