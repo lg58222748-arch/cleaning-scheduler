@@ -13,6 +13,9 @@
 //     조회·신청 내역은 관리자(대표·관리자·일정관리자)만 전부, 팀장은 본인에게 배정된 일정, 실장은 본인이 예약 넣은 일정만.
 //   같은 날 대표님: "세금계산서 발행란에 사업자등록증 첨부할 수도 있게끔" → 세금계산서 폼에 사업자등록증 첨부(선택, 사진·PDF 한 개).
 //     파일은 비공개 저장 공간 'tax-request-files' 에, 신청 기록에는 경로·이름만(bizCert). 본사는 CRM 세금계산서 신청 시트에서 열어 봄.
+//   이어서 대표님: (첨부하면 상호·대표자 안 적어도 되게 할지 묻자) "네" → 사업자등록증을 붙이면 상호·대표자는 비워도 됨(사업자번호·이메일은 그대로 필수).
+//     "삭제할 수 있게 해줘"(CRM 신청 시트) → 본사가 지우면 신청 줄을 'tax_trash:<id>' 로 옮김 — 앱·시트·세무조회 어디에도 안 나옴(잘못 지웠을 때 되살릴 수 있게 줄은 남김).
+//     "본사 쪽에서 현금영수증이나 세금계산서 발행 후 첨부하면 앱에서도 볼 수 있게끔" → 본사가 CRM 시트에서 붙인 발행본(issuedFiles)을 앱 신청 내역에서 봄.
 //   저장: app_settings 표에 신청 1건 = 1줄 (key 'tax_request:<id>', value = 아래 TaxRequest). → lib/taxRequestStore.ts
 
 export type TaxRequestType = "cash_receipt" | "tax_invoice" | "payback";
@@ -25,7 +28,11 @@ export type CashReceiptPurpose = "income" | "expense";
 export interface TaxFile { path: string; name: string; size: number; type: string }
 export const TAX_FILE_MAX_BYTES = 10 * 1024 * 1024;
 export const TAX_FILE_TYPES = ["image/jpeg", "image/png", "image/heic", "image/heif", "image/webp", "application/pdf"];
-export const TAX_FILE_PATH_RE = /^u-[\w-]{1,64}\/\d+_[a-z0-9]+\.[a-z0-9]{1,8}$/;
+// 폴더: 'u-<올린 사람 id>' = 신청자가 붙인 사업자등록증 · 'hq-<신청 id>' = 본사가 붙인 발행본
+export const TAX_FILE_PATH_RE = /^(?:u|hq)-[\w-]{1,64}\/\d+_[a-z0-9]+\.[a-z0-9]{1,8}$/;
+/** 본사가 붙이는 발행본 폴더 — 신청마다 따로 */
+export const taxHqFolder = (requestId: string) => `hq-${String(requestId).replace(/[^\w-]/g, "").slice(0, 64) || "x"}`;
+export const TAX_ISSUED_FILES_MAX = 5;
 /** 올린 사람별 폴더 — 남이 올린 파일을 내 신청에 붙이지 못하게 서버가 이 앞부분을 확인 */
 export const taxFileFolder = (userId: string) => `u-${String(userId).replace(/[^\w-]/g, "").slice(0, 64) || "x"}`;
 export function cleanTaxFile(raw: unknown): TaxFile | undefined {
@@ -67,6 +74,7 @@ export interface TaxRequest {
   bizType?: string; // 업태
   bizItem?: string; // 종목
   bizCert?: TaxFile; // 사업자등록증 첨부 (선택)
+  issuedFiles?: TaxFile[]; // 본사가 발행 뒤 붙인 발행본 (현금영수증·세금계산서 / 페이백은 보낸 내역) — 신청자가 앱에서 봄
   // 페이백 — 돈 받을 계좌
   bankName?: string; // 은행
   accountNumber?: string; // 계좌번호 — 숫자와 - 만
@@ -82,6 +90,8 @@ export interface TaxRequest {
   issueNote?: string; // 본사가 신청자에게 남기는 말 (승인번호 등)
   cancelledAt?: string;
   cancelledBy?: string;
+  deletedAt?: string; // 본사가 시트에서 지운 때 — 'tax_trash:<id>' 로 옮겨진 줄에만 있음
+  deletedBy?: string;
 }
 
 /** 신청 폼에서 받는 값 (정리된 뒤) */
@@ -181,13 +191,14 @@ export function checkTaxRequestInput(
 
   const bizNumber = digitsOf(raw.bizNumber);
   if (!isBizNumber(bizNumber)) return { ok: false, error: "사업자등록번호 10자리를 적어 주세요" };
+  // 사업자등록증을 붙였으면 상호·대표자는 비워도 됨 (본사가 등록증에서 읽음). 사업자번호·이메일은 그대로 필수
+  const bizCert = cleanTaxFile(raw.bizCert);
   const bizName = textOf(raw.bizName, 80);
-  if (!bizName) return { ok: false, error: "상호(회사 이름)를 적어 주세요" };
+  if (!bizName && !bizCert) return { ok: false, error: "상호(회사 이름)를 적어 주세요 — 사업자등록증을 첨부하면 안 적어도 돼요" };
   const ceoName = textOf(raw.ceoName, 40);
-  if (!ceoName) return { ok: false, error: "대표자 이름을 적어 주세요" };
+  if (!ceoName && !bizCert) return { ok: false, error: "대표자 이름을 적어 주세요 — 사업자등록증을 첨부하면 안 적어도 돼요" };
   const email = String(raw.email ?? "").trim().slice(0, 120);
   if (!isEmail(email)) return { ok: false, error: "세금계산서 받을 이메일을 확인해 주세요" };
-  const bizCert = cleanTaxFile(raw.bizCert); // 사업자등록증 첨부는 선택 — 붙여도 위 내용은 적음
   return {
     ok: true,
     value: {
@@ -212,6 +223,8 @@ export function taxDoneWord(t?: TaxRequestType): string {
   return t === "payback" ? "지급 완료" : "발행 완료";
 }
 
+/** 본사가 붙인 파일을 부르는 말 */
+export const taxIssuedFileLabel = (t?: TaxRequestType) => (t === "payback" ? "보낸 내역" : "발행본");
 export function taxStatusLabel(s: TaxRequestStatus, t?: TaxRequestType): string {
   return s === "issued" ? taxDoneWord(t) : s === "cancelled" ? "신청 취소" : "본사 확인 중";
 }

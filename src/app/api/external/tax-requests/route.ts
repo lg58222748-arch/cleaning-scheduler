@@ -6,13 +6,21 @@
 //           schedule 은 CRM 이 법인/일반을 판정하는 데 씀 (입금계좌 기록 → 없으면 예약 넣은 실장 기준).
 //   GET   ?count=1 → { counts: { cash_receipt, tax_invoice, payback } } — 처리 전 신청 수만 (CRM 메뉴 옆 숫자용, 가벼움)
 //   GET   ?cert=<신청 id> → { url, name, type } — 세금계산서 신청에 붙은 사업자등록증 보는 주소 (10분짜리)
+//   GET   ?file=<신청 id>&path=<경로> → { url, name, type } — 본사가 붙인 발행본 보는 주소 (10분짜리)
+//   POST  ?id=<신청 id> body { action } — 본사 발행본 첨부 (신청자가 앱 신청 내역에서 봄, 신청 하나에 5개까지)
+//           "file-sign"   { fileName, fileType, size } → { path, signedUrl } (브라우저가 그 주소로 바로 올림)
+//           "file-commit" { file: { path, name, size, type }, by } → { ok, request } (올라간 것을 확인하고 신청에 붙임)
+//           "file-remove" { path, by } → { ok, request }
+//   DELETE ?id=<신청 id> body { deletedBy } → { ok } — 본사가 시트에서 신청 삭제 (줄을 'tax_trash:' 로 옮김, 어느 화면에도 안 나옴)
 //   PATCH ?id=…  body { status: "issued" | "requested", issuedBy?, issuedAccount?, issueNote? }
 //         issued = 발행 완료 / requested = 완료 되돌리기. 취소된 신청은 못 바꿈.
 //   신청 기록은 한 곳(app_settings 'tax_request:*')에만 있음 — CRM 은 여기로 읽고 씀.
 import { NextRequest } from "next/server";
 import { supabase } from "@/lib/supabase";
-import { sortTaxRequests, type TaxRequest } from "@/lib/taxRequestRules";
-import { getTaxRequest, listTaxRequests, saveTaxRequest, taxFileUrl } from "@/lib/taxRequestStore";
+import {
+  cleanTaxFile, sortTaxRequests, taxHqFolder, TAX_FILE_MAX_BYTES, TAX_FILE_TYPES, TAX_ISSUED_FILES_MAX, type TaxRequest,
+} from "@/lib/taxRequestRules";
+import { getTaxRequest, listTaxRequests, removeTaxFile, saveTaxRequest, signTaxFileUpload, taxFileUrl, trashTaxRequest } from "@/lib/taxRequestStore";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -72,6 +80,14 @@ export async function GET(req: NextRequest) {
       if (!found?.bizCert || !url) return Response.json({ error: "not_found", message: "첨부한 사업자등록증이 없어요" }, { status: 404 });
       return Response.json({ url, name: found.bizCert.name, type: found.bizCert.type });
     }
+    const fileId = params.get("file");
+    if (fileId) {
+      const found = await getTaxRequest(fileId);
+      const file = found?.issuedFiles?.find((f) => f.path === params.get("path"));
+      const url = file ? await taxFileUrl(file.path) : null;
+      if (!file || !url) return Response.json({ error: "not_found", message: "첨부한 파일을 찾지 못했어요" }, { status: 404 });
+      return Response.json({ url, name: file.name, type: file.type });
+    }
     if (params.get("count") === "1") {
       const counts: Record<string, number> = { cash_receipt: 0, tax_invoice: 0, payback: 0 };
       for (const r of await listTaxRequests({ status: "requested" })) counts[r.type] = (counts[r.type] ?? 0) + 1;
@@ -80,6 +96,82 @@ export async function GET(req: NextRequest) {
     const list = sortTaxRequests(await listTaxRequests({ status: wanted }));
     const info = await scheduleInfo(list.map((r) => r.scheduleId));
     return Response.json({ requests: list.map((r) => ({ ...r, schedule: info.get(r.scheduleId) ?? null })) });
+  } catch (e) {
+    return Response.json({ error: "db_error", message: e instanceof Error ? e.message.slice(0, 200) : "" }, { status: 502 });
+  }
+}
+
+// 본사 발행본 첨부 — 올릴 주소 받기 → (브라우저가 올림) → 신청에 붙이기 / 떼기
+export async function POST(req: NextRequest) {
+  const auth = checkAuth(req);
+  if (auth) return auth;
+  const id = new URL(req.url).searchParams.get("id") || "";
+  if (!id) return Response.json({ error: "id_required" }, { status: 400 });
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  const action = String(body.action || "");
+  try {
+    const found = await getTaxRequest(id);
+    if (!found) return Response.json({ error: "not_found", message: "신청을 찾지 못했어요" }, { status: 404 });
+    const files = found.issuedFiles ?? [];
+    const folder = `${taxHqFolder(found.id)}/`;
+    const by = String(body.by ?? "").trim().slice(0, 40) || "CRM";
+
+    if (action === "file-sign" || action === "file-commit") {
+      if (found.status === "cancelled") return Response.json({ error: "cancelled", message: "신청자가 취소한 신청이에요" }, { status: 409 });
+      if (files.length >= TAX_ISSUED_FILES_MAX) return Response.json({ error: "too_many", message: `첨부는 ${TAX_ISSUED_FILES_MAX}개까지예요` }, { status: 400 });
+    }
+
+    if (action === "file-sign") {
+      const fileType = String(body.fileType || "");
+      if ((Number(body.size) || 0) > TAX_FILE_MAX_BYTES) return Response.json({ error: "too_large", message: "파일은 10MB 까지만 올릴 수 있어요" }, { status: 400 });
+      if (fileType && !TAX_FILE_TYPES.includes(fileType)) return Response.json({ error: "bad_type", message: "사진(jpg·png·heic·webp)이나 PDF 만 올릴 수 있어요" }, { status: 400 });
+      const ext = /\.([A-Za-z0-9]{1,8})$/.exec(String(body.fileName || ""))?.[1].toLowerCase() ?? "bin";
+      const path = `${folder}${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      return Response.json({ path, signedUrl: await signTaxFileUpload(path) });
+    }
+
+    if (action === "file-commit") {
+      const file = cleanTaxFile(body.file);
+      // 이 신청 폴더에 실제로 올라간 파일만 붙임
+      if (!file || !file.path.startsWith(folder) || !(await taxFileUrl(file.path, 60))) {
+        return Response.json({ error: "file_missing", message: "올린 파일을 찾지 못했어요 — 다시 첨부해 주세요" }, { status: 400 });
+      }
+      if (file.name === "사업자등록증") file.name = "첨부"; // 이름이 비어 온 경우의 기본 이름 고침
+      const request: TaxRequest = files.some((f) => f.path === file.path) ? found : { ...found, issuedFiles: [...files, file] };
+      await saveTaxRequest(request, by);
+      return Response.json({ ok: true, request });
+    }
+
+    if (action === "file-remove") {
+      const path = String(body.path || "");
+      if (!files.some((f) => f.path === path)) return Response.json({ error: "not_found", message: "첨부한 파일을 찾지 못했어요" }, { status: 404 });
+      const left = files.filter((f) => f.path !== path);
+      const { issuedFiles: _f, ...rest } = found;
+      void _f;
+      const request: TaxRequest = left.length ? { ...rest, issuedFiles: left } : rest;
+      await saveTaxRequest(request, by);
+      await removeTaxFile(path).catch(() => {}); // 파일 지우기가 실패해도 신청에서는 빠짐
+      return Response.json({ ok: true, request });
+    }
+
+    return Response.json({ error: "bad_action" }, { status: 400 });
+  } catch (e) {
+    return Response.json({ error: "db_error", message: e instanceof Error ? e.message.slice(0, 200) : "" }, { status: 502 });
+  }
+}
+
+// 본사가 시트에서 신청 삭제 — 어느 상태든 지울 수 있음 (시험 삼아 넣은 신청·잘못 들어온 신청 정리용)
+export async function DELETE(req: NextRequest) {
+  const auth = checkAuth(req);
+  if (auth) return auth;
+  const id = new URL(req.url).searchParams.get("id") || "";
+  if (!id) return Response.json({ error: "id_required" }, { status: 400 });
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  try {
+    const found = await getTaxRequest(id);
+    if (!found) return Response.json({ error: "not_found", message: "신청을 찾지 못했어요" }, { status: 404 });
+    await trashTaxRequest(found, String(body.deletedBy ?? "").trim().slice(0, 40) || "CRM");
+    return Response.json({ ok: true });
   } catch (e) {
     return Response.json({ error: "db_error", message: e instanceof Error ? e.message.slice(0, 200) : "" }, { status: 502 });
   }

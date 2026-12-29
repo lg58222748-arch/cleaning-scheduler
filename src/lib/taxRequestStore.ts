@@ -60,7 +60,20 @@ export async function saveTaxRequest(req: TaxRequest, by: string): Promise<void>
   if (error) throw new Error(error.message);
 }
 
-// ── 첨부 파일 (세금계산서 — 사업자등록증) ──
+// 본사가 시트에서 지운 신청 — 줄을 없애지 않고 'tax_trash:<id>' 로 옮김.
+//   'tax_request:' 로 시작하는 줄만 읽는 위 함수들에는 안 잡혀서 앱·시트·세무조회·건수 어디에도 안 나옴. 붙은 파일은 그대로 둠.
+const TRASH_PREFIX = "tax_trash:";
+export async function trashTaxRequest(req: TaxRequest, by: string): Promise<void> {
+  const now = new Date().toISOString();
+  const put = await supabase
+    .from("app_settings")
+    .upsert({ key: `${TRASH_PREFIX}${req.id}`, value: { ...req, deletedAt: now, deletedBy: by }, updated_at: now, updated_by: by }, { onConflict: "key" });
+  if (put.error) throw new Error(put.error.message);
+  const del = await supabase.from("app_settings").delete().eq("key", `${PREFIX}${req.id}`);
+  if (del.error) throw new Error(del.error.message);
+}
+
+// ── 첨부 파일 (세금계산서 — 사업자등록증 · 본사 발행본) ──
 const FILE_BUCKET = "tax-request-files";
 const FILE_BUCKET_MAX = 10 * 1024 * 1024;
 let fileBucketReady = false;

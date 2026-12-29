@@ -10,6 +10,7 @@
 //   조회·신청 내역은 관리자(대표·관리자·일정관리자)만 전부, 팀장·실장은 본인 것만 (서버 /api/tax-requests 가 로그인 확인 뒤 거름).
 //   같은 날 대표님: "세금계산서 발행란에 사업자등록증 첨부할 수도 있게끔" → 세금계산서 폼 맨 위에 사업자등록증 첨부(선택, 사진·PDF 한 개).
 //   고르면 바로 올라가고(사진은 줄여서), 신청할 때 그 파일이 신청에 붙음. 신청 내역에서 다시 볼 수 있음.
+//   이어서: 사업자등록증을 붙이면 상호·대표자는 비워도 됨 · 본사가 CRM 에서 붙인 발행본(현금영수증·세금계산서 / 페이백은 보낸 내역)을 신청 내역에서 봄.
 //   규칙은 lib/taxRequestRules.ts.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@/types";
@@ -18,7 +19,7 @@ import { shrinkImage } from "@/lib/shrinkImage";
 import {
   checkTaxRequestInput, findOpenRequest, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
-  fmtFileSize, TAX_FILE_MAX_BYTES, type TaxFile,
+  fmtFileSize, TAX_FILE_MAX_BYTES, taxIssuedFileLabel, type TaxFile,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType,
 } from "@/lib/taxRequestRules";
 
@@ -218,8 +219,9 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
     }
   };
   const removeCert = () => { dropCert(cert); setCert(null); };
-  const openCert = async (r: TaxRequest) => {
-    const res = await call<{ url: string; name: string; type: string }>({ action: "file-url", id: r.id });
+  // path 없이 = 신청자가 붙인 사업자등록증, path = 본사가 붙인 발행본
+  const openCert = async (r: TaxRequest, path?: string) => {
+    const res = await call<{ url: string; name: string; type: string }>({ action: "file-url", id: r.id, path });
     if (!res.ok) { await showAlert(res.error); return; }
     // 사진은 앱 안에서 크게, PDF 등은 새 창 (일정 첨부와 같은 방식)
     if (/^image\/(jpeg|png|webp|gif)$/i.test(res.data.type)) setCertView({ url: res.data.url, name: res.data.name });
@@ -273,7 +275,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
         ? `${purposeLabel(v.purpose)} · ${taxNumberLabel(v)}\n`
         : v.type === "payback"
           ? `${taxNumberLabel(v)}\n`
-          : `${v.bizName} · ${fmtBizNumber(v.bizNumber || "")}\n${v.bizCert ? "사업자등록증 첨부\n" : ""}`) +
+          : `${v.bizName ? `${v.bizName} · ` : ""}${fmtBizNumber(v.bizNumber || "")}\n${v.bizCert ? "사업자등록증 첨부\n" : ""}`) +
       (openSame ? "\n앞서 넣은 같은 신청이 이 내용으로 바뀌어요.\n" : "") +
       "\n본사에 신청할까요?";
     if (!(await showConfirm(summary))) return;
@@ -534,7 +536,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                     <div className="mt-1 text-[11px] text-gray-400 leading-relaxed break-keep">
                       {!cert && openSame?.bizCert
                         ? "앞서 신청할 때 첨부한 사업자등록증이 있어요 — 새로 첨부하지 않으면 그대로 써요."
-                        : "사진을 찍거나 받아 둔 사진 · PDF 를 올려요 (한 개). 첨부해도 아래 내용은 적어 주세요."}
+                        : "사진을 찍거나 받아 둔 사진 · PDF 를 올려요 (한 개). 첨부하면 상호 · 대표자는 안 적어도 돼요."}
                     </div>
                   </div>
                   <div>
@@ -550,11 +552,11 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className={labelCls}>상호 (회사 이름)</label>
+                      <label className={labelCls}>상호 (회사 이름){cert && <span className="font-normal text-gray-400"> (안 적어도 됨)</span>}</label>
                       <input type="text" value={bizName} onChange={(e) => setBizName(e.target.value)} className={inputCls} />
                     </div>
                     <div>
-                      <label className={labelCls}>대표자</label>
+                      <label className={labelCls}>대표자{cert && <span className="font-normal text-gray-400"> (안 적어도 됨)</span>}</label>
                       <input type="text" value={ceoName} onChange={(e) => setCeoName(e.target.value)} className={inputCls} />
                     </div>
                   </div>
@@ -684,7 +686,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                   <span className="text-[15px] font-bold text-gray-900">{won(r.amount)}</span>
                 </div>
                 <div className="mt-0.5 text-sm text-gray-700 break-words">
-                  {r.type === "tax_invoice" ? `${r.bizName || ""} · ` : ""}{taxNumberLabel(r)}
+                  {r.type === "tax_invoice" && r.bizName ? `${r.bizName} · ` : ""}{taxNumberLabel(r)}
                 </div>
                 <div className="mt-0.5 text-xs text-gray-600 break-words">
                   고객 {r.customerName}{r.customerPhone ? ` · ${fmtPhoneNumber(r.customerPhone)}` : ""}
@@ -706,6 +708,21 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                 {r.status === "issued" && (
                   <div className="mt-1.5 text-xs text-emerald-700 bg-emerald-50 rounded-lg p-2">
                     {atLabel(r.issuedAt || "")} 본사 {taxDoneWord(r.type)}{r.issueNote ? ` — ${r.issueNote}` : ""}
+                  </div>
+                )}
+                {/* 본사가 CRM 에서 붙인 발행본 — 누르면 사진은 앱 안에서, PDF 는 새 창 */}
+                {!!r.issuedFiles?.length && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {r.issuedFiles.map((f, i) => (
+                      <button
+                        key={f.path}
+                        type="button"
+                        onClick={() => openCert(r, f.path)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold text-emerald-700 active:bg-emerald-50"
+                      >
+                        {taxIssuedFileLabel(r.type)}{r.issuedFiles!.length > 1 ? ` ${i + 1}` : ""} 보기
+                      </button>
+                    ))}
                   </div>
                 )}
                 {r.status === "requested" && (scope === "all" || r.requestedBy?.id === user.id) && (
