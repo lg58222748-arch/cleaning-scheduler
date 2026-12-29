@@ -16,6 +16,12 @@
 //   이어서 대표님: (첨부하면 상호·대표자 안 적어도 되게 할지 묻자) "네" → 사업자등록증을 붙이면 상호·대표자는 비워도 됨(사업자번호·이메일은 그대로 필수).
 //     "삭제할 수 있게 해줘"(CRM 신청 시트) → 본사가 지우면 신청 줄을 'tax_trash:<id>' 로 옮김 — 앱·시트·세무조회 어디에도 안 나옴(잘못 지웠을 때 되살릴 수 있게 줄은 남김).
 //     "본사 쪽에서 현금영수증이나 세금계산서 발행 후 첨부하면 앱에서도 볼 수 있게끔" → 본사가 CRM 시트에서 붙인 발행본(issuedFiles)을 앱 신청 내역에서 봄.
+//   이어서 대표님(홈택스 발급 화면 두 장): "현금영수증은 1번 이미지, 세금계산서는 2번 이미지로 나오게끔 … 청소앱에서 말하는 거야,
+//     팀장들이 실제로 세금계산서 현금영수증 입력하는 것처럼 시키려는 것" → 앱 신청 폼을 홈택스 발급 화면과 같은 칸·순서로.
+//     현금영수증: 자진발급 여부(selfIssue) · 용도구분 · 거래유형(taxFree = 면세) · 발급수단번호 · 총 거래금액(공급가액·부가세는 자동).
+//     세금계산서: 공급받는자(등록번호·종사업장번호 subBizNumber·상호·성명·사업장·업태·종목·이메일) · 작성일자(writeDate) · 비고(= memo)
+//       · 품목(itemName) · 합계(공급가액·세액 자동) · 이 금액을 청구/영수(chargeType).
+//     규격·수량·단가와 현금·수표·어음·외상미수금 칸은 뺌 — 팀장이 부가세 뺀 단가를 계산해야 해서 오히려 틀리기 쉬움.
 //   저장: app_settings 표에 신청 1건 = 1줄 (key 'tax_request:<id>', value = 아래 TaxRequest). → lib/taxRequestStore.ts
 
 export type TaxRequestType = "cash_receipt" | "tax_invoice" | "payback";
@@ -23,6 +29,25 @@ export const TAX_REQUEST_TYPES: TaxRequestType[] = ["cash_receipt", "tax_invoice
 export type TaxRequestStatus = "requested" | "issued" | "cancelled";
 /** 현금영수증 용도 — 소득공제(개인, 휴대폰 번호) / 지출증빙(사업자, 사업자번호) */
 export type CashReceiptPurpose = "income" | "expense";
+
+/** 세금계산서 — 이 금액을 청구(아직 안 받은 돈) / 영수(이미 받은 돈) 함 */
+export type TaxChargeType = "charge" | "receipt";
+export const chargeTypeLabel = (c: TaxChargeType | undefined) => (c === "charge" ? "청구" : c === "receipt" ? "영수" : "");
+/** 자진발급 때 쓰는 국세청 지정번호 010-000-1234 */
+export const TAX_SELF_ISSUE_NUMBER = "0100001234";
+/** 부가세 포함 금액 → 공급가액 · 세액 (면세면 세액 0). 홈택스 '계산'과 같은 방식 */
+export function taxSplit(amount: number, taxFree?: boolean): { supply: number; vat: number } {
+  const total = Math.max(0, Math.round(Number(amount) || 0));
+  if (taxFree) return { supply: total, vat: 0 };
+  const supply = Math.round(total / 1.1);
+  return { supply, vat: total - supply };
+}
+/** 날짜 글자 YYYY-MM-DD 가 실제 있는 날인지 */
+export function isYmd(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const t = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === v;
+}
 
 /** 신청에 붙인 파일 (세금계산서 — 사업자등록증). path = 저장 공간 안 경로 'u-<올린 사람 id>/<시각>_<랜덤>.<확장자>' */
 export interface TaxFile { path: string; name: string; size: number; type: string }
@@ -64,7 +89,9 @@ export interface TaxRequest {
   customerPhone?: string; // 고객 연락처 — 숫자만 (일정 찾는 데 씀)
   // 현금영수증
   purpose?: CashReceiptPurpose;
-  receiptNumber?: string; // 휴대폰 번호 또는 사업자번호 — 숫자만
+  receiptNumber?: string; // 발급수단번호: 휴대폰 번호 또는 사업자번호 — 숫자만
+  selfIssue?: boolean; // 자진발급 여부 '여' — 고객 번호 없이 국세청 지정번호(010-000-1234)로 발급. 없으면 '부'
+  taxFree?: boolean; // 거래유형 '면세' — 없으면 '과세'
   // 세금계산서
   bizNumber?: string; // 사업자등록번호 — 숫자만 10자리
   bizName?: string; // 상호
@@ -73,6 +100,10 @@ export interface TaxRequest {
   bizAddress?: string;
   bizType?: string; // 업태
   bizItem?: string; // 종목
+  subBizNumber?: string; // 종사업장번호 — 숫자 4자리 (없으면 빈 값)
+  writeDate?: string; // 작성일자 YYYY-MM-DD (공급 연월일)
+  itemName?: string; // 품목
+  chargeType?: TaxChargeType; // 이 금액을 (청구 | 영수) 함
   bizCert?: TaxFile; // 사업자등록증 첨부 (선택)
   issuedFiles?: TaxFile[]; // 본사가 발행 뒤 붙인 발행본 (현금영수증·세금계산서 / 페이백은 보낸 내역) — 신청자가 앱에서 봄
   // 페이백 — 돈 받을 계좌
@@ -97,8 +128,9 @@ export interface TaxRequest {
 /** 신청 폼에서 받는 값 (정리된 뒤) */
 export type TaxRequestInput = Pick<
   TaxRequest,
-  | "scheduleId" | "type" | "amount" | "customerName" | "customerPhone" | "purpose" | "receiptNumber"
+  | "scheduleId" | "type" | "amount" | "customerName" | "customerPhone" | "purpose" | "receiptNumber" | "selfIssue" | "taxFree"
   | "bizNumber" | "bizName" | "ceoName" | "email" | "bizAddress" | "bizType" | "bizItem" | "bizCert"
+  | "subBizNumber" | "writeDate" | "itemName" | "chargeType"
   | "bankName" | "accountNumber" | "accountHolder" | "memo"
 >;
 
@@ -162,10 +194,11 @@ export function checkTaxRequestInput(
   if (nameKey(customerName).length < 2) return { ok: false, error: "고객 이름을 적어 주세요" };
   const customerPhone = digitsOf(raw.customerPhone);
   if (!isPhoneNumber(customerPhone)) return { ok: false, error: "고객 연락처를 확인해 주세요" };
-  const amountWord = type === "payback" ? "페이백 금액" : "발행 금액";
+  // 금액 — 화면에서 적는 자리 이름으로 안내 (현금영수증 '총 거래금액' · 세금계산서 '합계')
+  const amountWord = type === "payback" ? "페이백 금액" : type === "tax_invoice" ? "합계 금액" : "총 거래금액";
   const amount = parseAmount(raw.amount);
-  if (amount < TAX_AMOUNT_MIN) return { ok: false, error: `${amountWord}을 적어 주세요` };
-  if (amount > TAX_AMOUNT_MAX) return { ok: false, error: `${amountWord}이 너무 커요 — 다시 확인해 주세요` };
+  const amountError = amount < TAX_AMOUNT_MIN ? `${amountWord}을 적어 주세요` : amount > TAX_AMOUNT_MAX ? `${amountWord}이 너무 커요 — 다시 확인해 주세요` : "";
+  if (type === "payback" && amountError) return { ok: false, error: amountError };
   const memo = String(raw.memo ?? "").trim().slice(0, 300);
 
   if (type === "payback") {
@@ -179,32 +212,53 @@ export function checkTaxRequestInput(
   }
 
   if (type === "cash_receipt") {
-    const purpose: CashReceiptPurpose = raw.purpose === "expense" ? "expense" : "income";
-    const receiptNumber = digitsOf(raw.receiptNumber);
-    if (purpose === "income") {
-      if (!isMobileNumber(receiptNumber)) return { ok: false, error: "현금영수증 받을 휴대폰 번호를 확인해 주세요 (010으로 시작, 10~11자리)" };
-    } else if (!isBizNumber(receiptNumber)) {
-      return { ok: false, error: "지출증빙은 사업자등록번호 10자리를 적어 주세요" };
+    // 자진발급 '여' = 고객 번호 없이 국세청 지정번호로 (용도는 소득공제로 고정)
+    const selfIssue = raw.selfIssue === true;
+    const taxFree = raw.taxFree === true;
+    const purpose: CashReceiptPurpose = !selfIssue && raw.purpose === "expense" ? "expense" : "income";
+    const receiptNumber = selfIssue ? TAX_SELF_ISSUE_NUMBER : digitsOf(raw.receiptNumber);
+    if (!selfIssue) {
+      if (purpose === "income") {
+        if (!isMobileNumber(receiptNumber)) return { ok: false, error: "발급수단번호를 확인해 주세요 — 소득공제는 휴대폰 번호 (010으로 시작, 10~11자리)" };
+      } else if (!isBizNumber(receiptNumber)) {
+        return { ok: false, error: "발급수단번호를 확인해 주세요 — 지출증빙은 사업자등록번호 10자리" };
+      }
     }
-    return { ok: true, value: { scheduleId, type, amount, customerName, customerPhone, purpose, receiptNumber, memo } };
+    if (amountError) return { ok: false, error: amountError };
+    return {
+      ok: true,
+      value: {
+        scheduleId, type, amount, customerName, customerPhone, purpose, receiptNumber, memo,
+        ...(selfIssue ? { selfIssue } : {}), ...(taxFree ? { taxFree } : {}),
+      },
+    };
   }
 
   const bizNumber = digitsOf(raw.bizNumber);
-  if (!isBizNumber(bizNumber)) return { ok: false, error: "사업자등록번호 10자리를 적어 주세요" };
+  if (!isBizNumber(bizNumber)) return { ok: false, error: "공급받는자 등록번호(사업자등록번호 10자리)를 적어 주세요" };
+  const subBizNumber = digitsOf(raw.subBizNumber);
+  if (subBizNumber && subBizNumber.length !== 4) return { ok: false, error: "종사업장번호는 숫자 4자리예요 (없으면 비워 두세요)" };
   // 사업자등록증을 붙였으면 상호·대표자는 비워도 됨 (본사가 등록증에서 읽음). 사업자번호·이메일은 그대로 필수
   const bizCert = cleanTaxFile(raw.bizCert);
   const bizName = textOf(raw.bizName, 80);
   if (!bizName && !bizCert) return { ok: false, error: "상호(회사 이름)를 적어 주세요 — 사업자등록증을 첨부하면 안 적어도 돼요" };
   const ceoName = textOf(raw.ceoName, 40);
-  if (!ceoName && !bizCert) return { ok: false, error: "대표자 이름을 적어 주세요 — 사업자등록증을 첨부하면 안 적어도 돼요" };
+  if (!ceoName && !bizCert) return { ok: false, error: "성명(대표자 이름)을 적어 주세요 — 사업자등록증을 첨부하면 안 적어도 돼요" };
   const email = String(raw.email ?? "").trim().slice(0, 120);
   if (!isEmail(email)) return { ok: false, error: "세금계산서 받을 이메일을 확인해 주세요" };
+  // 작성일자·품목·청구/영수 — 홈택스 모양 폼에서 옴 (예전 화면에서 온 신청엔 없음)
+  const writeDate = String(raw.writeDate ?? "").trim();
+  if (writeDate && !isYmd(writeDate)) return { ok: false, error: "작성일자를 확인해 주세요" };
+  const itemName = textOf(raw.itemName, 60);
+  const chargeType: TaxChargeType | undefined = raw.chargeType === "charge" ? "charge" : raw.chargeType === "receipt" ? "receipt" : undefined;
+  if (amountError) return { ok: false, error: amountError };
   return {
     ok: true,
     value: {
       scheduleId, type, amount, customerName, customerPhone, bizNumber, bizName, ceoName, email,
       bizAddress: textOf(raw.bizAddress, 160), bizType: textOf(raw.bizType, 60), bizItem: textOf(raw.bizItem, 60), memo,
       ...(bizCert ? { bizCert } : {}),
+      ...(subBizNumber ? { subBizNumber } : {}), ...(writeDate ? { writeDate } : {}), ...(itemName ? { itemName } : {}), ...(chargeType ? { chargeType } : {}),
     },
   };
 }
