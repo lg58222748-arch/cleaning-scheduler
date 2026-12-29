@@ -21,6 +21,9 @@
 //   → 이름·연락처를 적을 때 일정이 조회돼 뜨던 것(누르면 채워지고 금액·작성일자·품목도 따라오던 것)을 폼에서 뺌.
 //     이름·연락처 칸은 그대로 — 신청하면 서버가 같은 이름·연락처의 일정을 찾아 세무조회에 연결하는 건 전과 같음.
 //     서버의 조회(action 'lookup')는 남겨 둠(다시 넣으라고 하시면 화면만 되살리면 됨). 다시 넣자고 먼저 권하지 말 것.
+//   같은 날 대표님: "청소앱 없는 사람을 위해서 그냥 링크도 만들어 줄 수 있어? 현금영수증 · 세금계산서 · 페이백 발행"
+//   → 로그인 없이 여는 화면 /tax (components/TaxPublic) 이 이 폼을 그대로 씀: user = null 이면 '링크 신청'.
+//     링크 신청은 넣기만 됨 — 신청 내역·취소·파일 보기 없음, 서버는 /api/tax-requests/public (일정을 찾았는지도 안 알려 줌).
 //   규칙은 lib/taxRequestRules.ts.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@/types";
@@ -42,6 +45,12 @@ const MENU_HINT: Record<TaxRequestType, string> = {
   cash_receipt: "고객이 현금영수증을 원할 때",
   tax_invoice: "사업자 고객이 세금계산서를 원할 때",
   payback: "페이백 받을 계좌를 적어 본사에 신청",
+};
+// 링크(/tax)로 연 사람에게 보여 주는 설명 — 고객 본인이 넣을 수도 있어서 말을 바꿈
+const LINK_MENU_HINT: Record<TaxRequestType, string> = {
+  cash_receipt: "현금영수증이 필요할 때",
+  tax_invoice: "사업자라서 세금계산서가 필요할 때",
+  payback: "페이백 받을 계좌를 적어 신청",
 };
 const BANKS = ["국민", "신한", "우리", "하나", "농협", "기업", "카카오뱅크", "토스뱅크", "새마을금고", "우체국"];
 // 이메일 뒷부분 — 홈택스의 '직접입력' 목록처럼 고르면 채워짐
@@ -73,18 +82,20 @@ const statusCls = (s: TaxRequest["status"]) =>
 const inputCls = "w-full border border-gray-300 rounded-lg px-3 py-2.5 text-[15px] bg-white focus:outline-none focus:border-blue-500";
 const labelCls = "block text-xs font-semibold text-gray-600 mb-1";
 
-export default function TaxTab({ user, active }: { user: User; active: boolean }) {
+/** user = null 이면 링크(/tax)로 연 화면 — 로그인 없이 넣기만 함. initialType = 처음부터 그 폼을 열어 둠 (/tax?type=…) */
+export default function TaxTab({ user, active, initialType }: { user: User | null; active: boolean; initialType?: TaxRequestType }) {
   const [mode, setMode] = useState<Mode>("home");
+  const hp = useRef<HTMLInputElement>(null); // 링크 화면에만 있는, 사람 눈에 안 보이는 칸 (자동 입력 프로그램 거르기)
   const [err, setErr] = useState<string | null>(null);
 
   // ── 서버 호출 ──
   const call = useCallback(
     async <T,>(body: Record<string, unknown>): Promise<{ ok: true; data: T } | { ok: false; error: string }> => {
       try {
-        const r = await fetch("/api/tax-requests", {
+        const r = await fetch(user ? "/api/tax-requests" : "/api/tax-requests/public", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username: user.username, password: user.password, ...body }),
+          body: JSON.stringify(user ? { username: user.username, password: user.password, ...body } : { ...body, hp: hp.current?.value ?? "" }),
         });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) return { ok: false, error: j.error ?? `처리하지 못했어요 (${r.status})` };
@@ -93,7 +104,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
         return { ok: false, error: "인터넷 연결을 확인해 주세요" };
       }
     },
-    [user.username, user.password]
+    [user]
   );
 
   // ── 신청 내역 ──
@@ -116,10 +127,10 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   // 탭을 처음 열 때 신청 내역을 불러옴
   const listStarted = useRef(false);
   useEffect(() => {
-    if (!active || listStarted.current) return;
+    if (!user || !active || listStarted.current) return; // 링크 화면엔 신청 내역이 없음
     const t = setTimeout(() => { listStarted.current = true; loadList(); }, 0);
     return () => clearTimeout(t);
-  }, [active, loadList]);
+  }, [user, active, loadList]);
 
   // ── 신청 폼 — 고객 이름·연락처 + 내용 (일정은 서버가 이름·연락처로 찾음) ──
   const type: TaxRequestType = mode === "home" ? "cash_receipt" : mode;
@@ -162,7 +173,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   const certInput = useRef<HTMLInputElement>(null);
   const [certView, setCertView] = useState<{ url: string; name: string } | null>(null); // 신청 내역에서 사진 크게 보기
   // 신청에 안 붙은 채 버려지는 파일은 지움 (서버가 본인 파일·안 붙은 파일인지 다시 확인)
-  const dropCert = (c: TaxFile | null) => { if (c) void call({ action: "file-remove", path: c.path }); };
+  const dropCert = (c: TaxFile | null) => { if (c && user) void call({ action: "file-remove", path: c.path }); }; // 링크 화면은 지우기 없음(본인 확인을 못 해서)
   const pickCert = async (file: File) => {
     if (certBusy) return;
     setCertBusy(true);
@@ -205,6 +216,12 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   };
   const openMenu = (t: TaxRequestType) => { resetForm(); setOpenedAt(kstStamp()); setMode(t); };
   const goHome = () => { setFormErr(null); setMode("home"); };
+  // 주소에 종류가 적혀 있으면(/tax?type=…) 처음부터 그 폼을 엶
+  useEffect(() => {
+    if (!initialType) return;
+    const t = setTimeout(() => { setOpenedAt(kstStamp()); setMode(initialType); }, 0);
+    return () => clearTimeout(t);
+  }, [initialType]);
 
   const changePurpose = (p: CashReceiptPurpose) => {
     if (p === purpose) return;
@@ -265,6 +282,13 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
     setSending(false);
     if (!r.ok) { setFormErr(r.error); return; }
     setCert(null); // 신청에 붙었으니 폼에서만 비움 (파일은 그대로)
+    if (!user) {
+      // 링크 신청 — 일정을 찾았는지는 서버가 안 알려 줌. 신청 내역도 없으니 접수됐다는 말만
+      await showAlert(`신청이 접수됐어요.\n\n본사에서 확인하고\n${v.type === "payback" ? "보내 드려요" : "발행해 드려요"}.`);
+      resetForm();
+      setMode("home");
+      return;
+    }
     const done = v.type === "payback" ? "본사에서 보내면 신청 내역이\n지급 완료로 바뀌어요." : "본사에서 발행하면 신청 내역이\n발행 완료로 바뀌어요.";
     await showAlert(
       r.data.matched
@@ -347,18 +371,29 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   return (
     <div className="h-full overflow-y-auto bg-gray-50">
       <div className="p-3 space-y-2 pb-24 max-w-lg mx-auto">
+        {/* 링크 화면에만 — 사람 눈에 안 보이는 칸. 자동 입력 프로그램이 채우면 서버가 그 신청을 버림 */}
+        {!user && (
+          <input ref={hp} type="text" name="hp_note" tabIndex={-1} autoComplete="off" aria-hidden="true" defaultValue=""
+            style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }} />
+        )}
         {/* ── 첫 화면: 메뉴 세 개 ── */}
         {mode === "home" && (
           <>
             <div className="bg-white rounded-xl border border-gray-200 p-3">
               <div className="flex items-center justify-between">
-                <div className="text-base font-bold text-gray-900">세무 신청</div>
-                <button type="button" onClick={loadList} disabled={listLoading} className="text-xs text-blue-500 disabled:text-gray-300">
-                  {listLoading ? "불러오는 중…" : "새로고침"}
-                </button>
+                <div className="text-base font-bold text-gray-900">{user ? "세무 신청" : "새집느낌 세무 신청"}</div>
+                {user && (
+                  <button type="button" onClick={loadList} disabled={listLoading} className="text-xs text-blue-500 disabled:text-gray-300">
+                    {listLoading ? "불러오는 중…" : "새로고침"}
+                  </button>
+                )}
               </div>
               <div className="mt-0.5 text-xs text-gray-500 leading-relaxed break-keep">
-                아래에서 골라 고객 이름·연락처와 내용을 적어 신청해요. 본사에서 처리하면 신청 내역이 <b className="text-emerald-600">완료</b>로 바뀌어요.
+                {user ? (
+                  <>아래에서 골라 고객 이름·연락처와 내용을 적어 신청해요. 본사에서 처리하면 신청 내역이 <b className="text-emerald-600">완료</b>로 바뀌어요.</>
+                ) : (
+                  <>아래에서 골라 예약한 분 이름·연락처와 내용을 적어 주세요. 본사에서 확인하고 처리해 드려요.</>
+                )}
               </div>
             </div>
 
@@ -371,7 +406,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-[16px] font-bold text-gray-900">{taxMenuLabel(t)}</div>
-                  <div className="mt-0.5 text-xs text-gray-500">{MENU_HINT[t]}</div>
+                  <div className="mt-0.5 text-xs text-gray-500">{(user ? MENU_HINT : LINK_MENU_HINT)[t]}</div>
                 </div>
                 {pendingByType[t] > 0 && (
                   <span className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700">확인 중 {pendingByType[t]}</span>
@@ -751,8 +786,8 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
           </>
         )}
 
-        {/* ── 신청 내역 (첫 화면 아래) ── */}
-        {mode === "home" && (
+        {/* ── 신청 내역 (첫 화면 아래) — 링크 화면엔 없음 ── */}
+        {mode === "home" && user && (
           <>
             <div className="pt-2 flex items-center justify-between gap-2">
               <div className="text-sm font-bold text-gray-900 pl-1">신청 내역</div>
@@ -829,7 +864,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                     ))}
                   </div>
                 )}
-                {r.status === "requested" && (scope === "all" || r.requestedBy?.id === user.id) && (
+                {r.status === "requested" && (scope === "all" || r.requestedBy?.id === user?.id) && (
                   <div className="mt-2 text-right">
                     <button type="button" onClick={() => cancel(r)} className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs text-gray-600 active:bg-gray-50">신청 취소</button>
                   </div>

@@ -58,6 +58,8 @@ export const TAX_FILE_PATH_RE = /^(?:u|hq)-[\w-]{1,64}\/\d+_[a-z0-9]+\.[a-z0-9]{
 /** 본사가 붙이는 발행본 폴더 — 신청마다 따로 */
 export const taxHqFolder = (requestId: string) => `hq-${String(requestId).replace(/[^\w-]/g, "").slice(0, 64) || "x"}`;
 export const TAX_ISSUED_FILES_MAX = 5;
+/** 링크(/tax)로 들어온 신청의 신청자 표시 — 로그인이 없어서 사람 이름 대신 이 이름으로 남음 */
+export const TAX_LINK_USER = { id: "link", name: "링크 신청", role: "link" } as const;
 /** 올린 사람별 폴더 — 남이 올린 파일을 내 신청에 붙이지 못하게 서버가 이 앞부분을 확인 */
 export const taxFileFolder = (userId: string) => `u-${String(userId).replace(/[^\w-]/g, "").slice(0, 64) || "x"}`;
 export function cleanTaxFile(raw: unknown): TaxFile | undefined {
@@ -113,6 +115,8 @@ export interface TaxRequest {
   memo: string;
   status: TaxRequestStatus;
   requestedBy: { id: string; name: string; role: string };
+  via?: "link"; // 앱 없이 링크(/tax)로 들어온 신청 — 로그인이 없어 누가 넣었는지 확인 안 된 신청
+  linkKey?: string; // 링크 신청을 넣은 곳 표시(주소를 알아볼 수 없게 바꾼 값) — 한 곳에서 몰아 넣는 것 막는 데만 씀
   requestedAt: string; // ISO
   // 본사 처리 (CRM 세무조회에서 채움)
   issuedAt?: string;

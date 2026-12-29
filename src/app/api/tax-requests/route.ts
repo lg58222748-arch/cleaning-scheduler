@@ -20,31 +20,20 @@ import { supabase } from "@/lib/supabase";
 import { registrantName } from "@/lib/registrant";
 import type { User } from "@/types";
 import {
-  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, scheduleHasName, sortTaxRequests,
+  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, sortTaxRequests,
   taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
   getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, signTaxFileUpload, taxFileUrl,
 } from "@/lib/taxRequestStore";
 
+import { isInternal, kstToday, matchSchedule, orValue, SCHEDULE_COLS, teamOf, type ScheduleRow } from "@/lib/taxRequestMatch";
+
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
 const ALL_ROLES = new Set(["ceo", "admin", "scheduler"]); // 관리자 — 전부 조회 (page.tsx isAdmin 과 같은 기준)
 const ALLOWED_ROLES = new Set([...ALL_ROLES, "sales", "field"]);
-const SCHEDULE_COLS = "id, date, title, note, status, member_id, member_name, assigned_to, assigned_to_name";
-
-type ScheduleRow = {
-  id: string; date: string; title: string | null; note: string | null; status: string | null;
-  member_id: string | null; member_name: string | null; assigned_to: string | null; assigned_to_name: string | null;
-};
-
-const kstToday = () => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
-// PostgREST or=(…) 안에 넣는 값 — 큰따옴표로 감싸고 안쪽 따옴표·역슬래시는 풀어 씀
-const orValue = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-const teamOf = (s: ScheduleRow) => String(s.assigned_to_name || s.member_name || "").trim();
-const isInternal = (s: ScheduleRow) => /(휴무|휴가|일정조율|연차|반차|병가)/.test(`${s.title || ""}`);
-
 /** 본인 일정인지 — 팀장: 본인에게 배정된 일정(달력 화면 baseCalendarSchedules 와 같은 기준) / 실장: 본인이 예약 넣은 일정(lib/registrant) */
 //   members.linked_username 칸은 DB 에 없을 수 있음(2026-12-29 확인) — 그러면 조회가 실패하고 빈 목록으로 넘어감
 async function linkedMemberIds(user: User): Promise<string[]> {
@@ -140,26 +129,6 @@ async function lookup(user: User, rawName: string, rawPhone: string) {
       requests: bySchedule.get(String(s.id)) ?? [],
     };
   });
-}
-
-/** 고객 이름·연락처가 같은 청소 일정 찾기 — 연락처가 제목·본문에 있고 이름도 들어 있는 일정 중 오늘과 가장 가까운 날짜.
- *  (세무조회 줄과 이어 주는 용도 — 못 찾으면 null, 신청은 일정 없이 저장) */
-async function matchSchedule(name: string, phoneDigits: string): Promise<ScheduleRow | null> {
-  // 본문 번호 모양이 제각각이라 숫자 사이 구분 기호를 세 글자까지 허용 (일정 고르기 검색과 같은 방식)
-  const re = phoneDigits.split("").join("[-., ~]?[-., ~]?[-., ~]?");
-  const { data, error } = await supabase
-    .from("schedules")
-    .select(SCHEDULE_COLS)
-    .neq("status", "deleted")
-    .or(`title.match.${orValue(re)},note.match.${orValue(re)}`)
-    .order("date", { ascending: false })
-    .limit(40);
-  if (error) throw new Error(error.message);
-  const hits = ((data ?? []) as ScheduleRow[]).filter((s) => !isInternal(s) && scheduleHasName(s.title || "", s.note || "", name));
-  if (hits.length === 0) return null;
-  const today = Date.parse(`${kstToday()}T00:00:00Z`);
-  const gap = (s: ScheduleRow) => Math.abs(Date.parse(`${String(s.date).slice(0, 10)}T00:00:00Z`) - today);
-  return hits.reduce((best, s) => (gap(s) < gap(best) ? s : best));
 }
 
 /** 신청이 이 사람 일정에 붙은 것인지 (신청 때 적어 둔 배정 팀·예약 실장 기준) */

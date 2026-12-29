@@ -102,6 +102,14 @@ export async function taxFileUrl(path: string, seconds = 600): Promise<string | 
   return error || !data?.signedUrl ? null : data.signedUrl;
 }
 
+/** 그 폴더에 최근 올라온 파일 수 — 링크 신청 첨부가 한꺼번에 몰리는 것 막는 데 씀 (세지 못하면 0) */
+export async function countRecentTaxFiles(folder: string, withinMs: number): Promise<number> {
+  const { data, error } = await supabase.storage.from(FILE_BUCKET).list(folder, { limit: 100, sortBy: { column: "created_at", order: "desc" } });
+  if (error || !data) return 0;
+  const since = Date.now() - withinMs;
+  return data.filter((f) => Date.parse(String(f.created_at || "")) >= since).length;
+}
+
 export async function removeTaxFile(path: string): Promise<void> {
   await supabase.storage.from(FILE_BUCKET).remove([path]);
 }
