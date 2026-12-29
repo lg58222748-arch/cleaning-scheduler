@@ -5,6 +5,9 @@
 //   발행 자체는 사람이 한다 — 여기는 신청·처리 기록만 한 곳에 남김.
 //   2026-12-29 대표님: "세무 부분에서 현금영수증 신청 / 세금계산서 발행 / 페이백 신청 이렇게 만들어줘봐 일단"
 //   → 메뉴 세 개. 페이백(payback) = 받을 계좌(은행·계좌번호·예금주)와 금액을 적어 본사에 신청, 본사가 보내고 '지급 완료'.
+//   같은 날 대표님: "일정 검색하는 건 필요없을 것 같고 그냥 내용 넣는 식이면 … 이름 연락처 일치 확인하고 세무조회 부분이랑 연동하면 되잖아"
+//   → 앱에서는 일정을 고르지 않고 고객 이름·연락처와 내용만 적음. 서버가 이름·연락처가 같은 청소 일정을 찾아 붙임(scheduleId).
+//     못 찾으면 scheduleId 는 빈 값 — 신청은 그대로 본사 시트에 올라가고, 세무조회 줄과만 안 이어짐.
 //   저장: app_settings 표에 신청 1건 = 1줄 (key 'tax_request:<id>', value = 아래 TaxRequest). → lib/taxRequestStore.ts
 
 export type TaxRequestType = "cash_receipt" | "tax_invoice" | "payback";
@@ -15,13 +18,14 @@ export type CashReceiptPurpose = "income" | "expense";
 
 export interface TaxRequest {
   id: string;
-  scheduleId: string;
-  scheduleDate: string; // 청소 날짜 YYYY-MM-DD (신청 때 기준)
+  scheduleId: string; // 이름·연락처로 찾은 청소 일정 — 못 찾았으면 ""
+  scheduleDate: string; // 청소 날짜 YYYY-MM-DD (신청 때 기준, 일정을 못 찾았으면 "")
   scheduleTitle: string;
   teamName: string; // 배정된 팀 (신청 때 기준)
   type: TaxRequestType;
   amount: number; // 발행 금액 · 페이백 금액 (원)
   customerName: string;
+  customerPhone?: string; // 고객 연락처 — 숫자만 (일정 찾는 데 씀)
   // 현금영수증
   purpose?: CashReceiptPurpose;
   receiptNumber?: string; // 휴대폰 번호 또는 사업자번호 — 숫자만
@@ -53,7 +57,7 @@ export interface TaxRequest {
 /** 신청 폼에서 받는 값 (정리된 뒤) */
 export type TaxRequestInput = Pick<
   TaxRequest,
-  | "scheduleId" | "type" | "amount" | "customerName" | "purpose" | "receiptNumber"
+  | "scheduleId" | "type" | "amount" | "customerName" | "customerPhone" | "purpose" | "receiptNumber"
   | "bizNumber" | "bizName" | "ceoName" | "email" | "bizAddress" | "bizType" | "bizItem"
   | "bankName" | "accountNumber" | "accountHolder" | "memo"
 >;
@@ -75,6 +79,23 @@ export function isMobileNumber(digits: string): boolean {
   return /^01[016789]\d{7,8}$/.test(digits);
 }
 
+/** 고객 연락처 — 휴대폰이 보통이지만 집·회사 전화도 받음 (0으로 시작, 9~11자리) */
+export function isPhoneNumber(digits: string): boolean {
+  return /^0\d{8,10}$/.test(digits);
+}
+
+/** 이름 비교용 — 띄어쓰기·끝의 '님'을 빼고 소문자로 */
+export function nameKey(v: unknown): string {
+  return String(v ?? "").replace(/\s+/g, "").replace(/님$/, "").toLowerCase();
+}
+
+/** 그 일정이 이 고객 것인지 — 일정 제목·본문에 이름이 들어 있어야 함 (연락처는 조회할 때 이미 맞춘 뒤) */
+export function scheduleHasName(title: string, note: string, name: string): boolean {
+  const key = nameKey(name);
+  if (key.length < 2) return false;
+  return nameKey(`${title} ${note}`).includes(key);
+}
+
 export function isBizNumber(digits: string): boolean {
   return /^\d{10}$/.test(digits);
 }
@@ -93,15 +114,18 @@ export function isEmail(v: string): boolean {
 export function checkTaxRequestInput(
   raw: Record<string, unknown>
 ): { ok: true; value: TaxRequestInput } | { ok: false; error: string } {
-  const scheduleId = String(raw.scheduleId ?? "").trim();
-  if (!scheduleId) return { ok: false, error: "일정을 먼저 골라 주세요" };
+  const scheduleId = String(raw.scheduleId ?? "").trim(); // 앱은 안 보냄 — 서버가 이름·연락처로 찾음
   const type = TAX_REQUEST_TYPES.find((t) => t === raw.type) ?? null;
   if (!type) return { ok: false, error: "현금영수증 · 세금계산서 · 페이백 중에서 골라 주세요" };
+  // 화면에 적는 순서대로 확인 — 고객 이름 → 연락처 → 금액 → 종류별 내용
+  const customerName = textOf(raw.customerName, 60);
+  if (nameKey(customerName).length < 2) return { ok: false, error: "고객 이름을 적어 주세요" };
+  const customerPhone = digitsOf(raw.customerPhone);
+  if (!isPhoneNumber(customerPhone)) return { ok: false, error: "고객 연락처를 확인해 주세요" };
   const amountWord = type === "payback" ? "페이백 금액" : "발행 금액";
   const amount = parseAmount(raw.amount);
   if (amount < TAX_AMOUNT_MIN) return { ok: false, error: `${amountWord}을 적어 주세요` };
   if (amount > TAX_AMOUNT_MAX) return { ok: false, error: `${amountWord}이 너무 커요 — 다시 확인해 주세요` };
-  const customerName = textOf(raw.customerName, 60);
   const memo = String(raw.memo ?? "").trim().slice(0, 300);
 
   if (type === "payback") {
@@ -111,7 +135,7 @@ export function checkTaxRequestInput(
     if (!isAccountNumber(accountNumber)) return { ok: false, error: "계좌번호를 확인해 주세요 (숫자 8~16자리)" };
     const accountHolder = textOf(raw.accountHolder, 40);
     if (!accountHolder) return { ok: false, error: "예금주(받는 분 이름)를 적어 주세요" };
-    return { ok: true, value: { scheduleId, type, amount, customerName: customerName || accountHolder, bankName, accountNumber, accountHolder, memo } };
+    return { ok: true, value: { scheduleId, type, amount, customerName, customerPhone, bankName, accountNumber, accountHolder, memo } };
   }
 
   if (type === "cash_receipt") {
@@ -122,8 +146,7 @@ export function checkTaxRequestInput(
     } else if (!isBizNumber(receiptNumber)) {
       return { ok: false, error: "지출증빙은 사업자등록번호 10자리를 적어 주세요" };
     }
-    if (!customerName) return { ok: false, error: "고객 이름을 적어 주세요" };
-    return { ok: true, value: { scheduleId, type, amount, customerName, purpose, receiptNumber, memo } };
+    return { ok: true, value: { scheduleId, type, amount, customerName, customerPhone, purpose, receiptNumber, memo } };
   }
 
   const bizNumber = digitsOf(raw.bizNumber);
@@ -137,7 +160,7 @@ export function checkTaxRequestInput(
   return {
     ok: true,
     value: {
-      scheduleId, type, amount, customerName: customerName || bizName, bizNumber, bizName, ceoName, email,
+      scheduleId, type, amount, customerName, customerPhone, bizNumber, bizName, ceoName, email,
       bizAddress: textOf(raw.bizAddress, 160), bizType: textOf(raw.bizType, 60), bizItem: textOf(raw.bizItem, 60), memo,
     },
   };
@@ -209,6 +232,11 @@ export function customerFromNote(note: string): { name: string; phone: string; d
 /** 같은 일정에 이미 들어온 신청 중 '아직 처리 전' 같은 종류 — 새로 넣지 않고 그 신청을 고침 */
 export function findOpenRequest(list: TaxRequest[], scheduleId: string, type: TaxRequestType): TaxRequest | undefined {
   return list.find((r) => r.scheduleId === scheduleId && r.type === type && r.status === "requested");
+}
+
+/** 일정을 못 찾은 신청끼리 — 같은 연락처·같은 종류의 '아직 처리 전' 신청 (다시 넣으면 그 신청을 고침) */
+export function findOpenUnlinked(list: TaxRequest[], customerPhone: string, type: TaxRequestType): TaxRequest | undefined {
+  return list.find((r) => !r.scheduleId && r.customerPhone === customerPhone && r.type === type && r.status === "requested");
 }
 
 /** 목록 순서 — 처리 전(오래 기다린 것부터) → 발행 완료(최근 것부터) → 취소 */

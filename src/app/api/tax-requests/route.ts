@@ -3,7 +3,9 @@
 //   action:
 //     "list"       → 신청 내역 (팀장 = 내가 넣었거나 내 팀 일정 것만 / 대표·관리자·일정관리자·영업 = 전부)
 //     "candidates" → 신청할 일정 고르기 { q? } (팀장 = 본인 일정만) + 금액·고객 미리 채울 값 + 이미 들어온 신청
-//     "create"     → 신청 저장 (같은 일정·같은 종류로 처리 전 신청이 있으면 그 신청을 고침)
+//     "create"     → 신청 저장. 앱은 일정을 안 고름 — 적은 고객 이름·연락처가 같은 청소 일정을 서버가 찾아 붙임 (못 찾으면 일정 없이 저장).
+//                    같은 일정(못 찾았으면 같은 연락처)·같은 종류로 처리 전 신청이 있으면 그 신청을 고침
+//     "candidates" 는 예전 '일정 고르기' 화면용 — 지금 화면은 안 씀 (2026-12-29 대표님: 일정 검색 필요 없고 내용만 넣게)
 //     "cancel"     → 처리 전 신청 취소 { id }
 //   로그인 확인을 서버에서 다시 함 (/api/reviews 와 같은 방식) — 팀장이 다른 팀 일정으로 신청하거나 남의 신청을 못 보게.
 //   본사 처리(발행 완료)는 CRM 세무조회 → /api/external/tax-requests.
@@ -12,7 +14,7 @@ import { loginUser } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
 import type { User } from "@/types";
 import {
-  checkTaxRequestInput, customerFromNote, findOpenRequest, sortTaxRequests, type TaxRequest,
+  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, scheduleHasName, sortTaxRequests, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
   getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, saveTaxRequest,
@@ -128,6 +130,26 @@ async function candidates(user: User, rawQ: string) {
   });
 }
 
+/** 고객 이름·연락처가 같은 청소 일정 찾기 — 연락처가 제목·본문에 있고 이름도 들어 있는 일정 중 오늘과 가장 가까운 날짜.
+ *  (세무조회 줄과 이어 주는 용도 — 못 찾으면 null, 신청은 일정 없이 저장) */
+async function matchSchedule(name: string, phoneDigits: string): Promise<ScheduleRow | null> {
+  // 본문 번호 모양이 제각각이라 숫자 사이 구분 기호를 세 글자까지 허용 (일정 고르기 검색과 같은 방식)
+  const re = phoneDigits.split("").join("[-., ~]?[-., ~]?[-., ~]?");
+  const { data, error } = await supabase
+    .from("schedules")
+    .select(SCHEDULE_COLS)
+    .neq("status", "deleted")
+    .or(`title.match.${orValue(re)},note.match.${orValue(re)}`)
+    .order("date", { ascending: false })
+    .limit(40);
+  if (error) throw new Error(error.message);
+  const hits = ((data ?? []) as ScheduleRow[]).filter((s) => !isInternal(s) && scheduleHasName(s.title || "", s.note || "", name));
+  if (hits.length === 0) return null;
+  const today = Date.parse(`${kstToday()}T00:00:00Z`);
+  const gap = (s: ScheduleRow) => Math.abs(Date.parse(`${String(s.date).slice(0, 10)}T00:00:00Z`) - today);
+  return hits.reduce((best, s) => (gap(s) < gap(best) ? s : best));
+}
+
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   if (!body.username || !body.password) return Response.json({ error: "로그인이 필요해요" }, { status: 401 });
@@ -152,27 +174,38 @@ export async function POST(req: NextRequest) {
       const checked = checkTaxRequestInput(body);
       if (!checked.ok) return Response.json({ error: checked.error }, { status: 400 });
       const input = checked.value;
-      const { data: sched, error } = await supabase.from("schedules").select(SCHEDULE_COLS).eq("id", input.scheduleId).maybeSingle();
-      if (error) return Response.json({ error: error.message }, { status: 500 });
-      const s = sched as ScheduleRow | null;
-      if (!s || s.status === "deleted") return Response.json({ error: "일정을 찾지 못했어요 — 목록을 새로고침해 주세요" }, { status: 404 });
-      if (!all && !isMine(s, user, await linkedMemberIds(user))) {
-        return Response.json({ error: "내 일정만 신청할 수 있어요" }, { status: 403 });
+      let s: ScheduleRow | null;
+      if (input.scheduleId) {
+        // 일정을 직접 짚어 보낸 경우 (예전 일정 고르기 방식) — 그 일정이 맞는지·내 일정인지 확인
+        const { data: sched, error } = await supabase.from("schedules").select(SCHEDULE_COLS).eq("id", input.scheduleId).maybeSingle();
+        if (error) return Response.json({ error: error.message }, { status: 500 });
+        s = sched as ScheduleRow | null;
+        if (!s || s.status === "deleted") return Response.json({ error: "일정을 찾지 못했어요 — 목록을 새로고침해 주세요" }, { status: 404 });
+        if (!all && !isMine(s, user, await linkedMemberIds(user))) {
+          return Response.json({ error: "내 일정만 신청할 수 있어요" }, { status: 403 });
+        }
+      } else {
+        // 지금 앱 방식 — 적은 이름·연락처로 청소 일정을 찾음 (못 찾아도 신청은 받음)
+        s = await matchSchedule(input.customerName, input.customerPhone || "");
       }
+      const scheduleId = s ? String(s.id) : "";
       const now = new Date().toISOString();
-      const existing = findOpenRequest(await listTaxRequestsBySchedules([input.scheduleId]), input.scheduleId, input.type);
+      const existing = scheduleId
+        ? findOpenRequest(await listTaxRequestsBySchedules([scheduleId]), scheduleId, input.type)
+        : findOpenUnlinked(await listTaxRequests({ status: "requested" }), input.customerPhone || "", input.type);
       const request: TaxRequest = {
         ...input,
+        scheduleId,
         id: existing?.id ?? newTaxRequestId(),
-        scheduleDate: s.date,
-        scheduleTitle: String(s.title || "").slice(0, 120),
-        teamName: teamOf(s),
+        scheduleDate: s ? s.date : "",
+        scheduleTitle: s ? String(s.title || "").slice(0, 120) : "",
+        teamName: s ? teamOf(s) : "",
         status: "requested",
         requestedBy: { id: user.id, name: user.name, role: user.role },
         requestedAt: now,
       };
       await saveTaxRequest(request, user.name || user.id);
-      return Response.json({ ok: true, request, replaced: !!existing });
+      return Response.json({ ok: true, request, replaced: !!existing, matched: !!s });
     }
 
     if (action === "cancel") {
