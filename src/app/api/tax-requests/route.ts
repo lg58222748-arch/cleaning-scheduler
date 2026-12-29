@@ -17,6 +17,7 @@
 //     자동 연결(create)은 세무조회 누락을 막으려고 전체 일정에서 찾되, 본인 일정이 아니면 신청자에게 일정 날짜·제목을 내려주지 않음.
 //   본사 처리(발행 완료)는 CRM 재무회계 시트 → /api/external/tax-requests.
 import { NextRequest } from "next/server";
+import { ownServiceAmounts } from "@/lib/noteAmounts";
 import { loginUser } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
 import { registrantName } from "@/lib/registrant";
@@ -123,11 +124,13 @@ async function lookup(user: User, rawName: string, rawPhone: string) {
   return rows.map((s) => {
     const st = settle.get(String(s.id));
     const fromNote = customerFromNote(s.note || "");
+    // 여러 서비스로 나뉜 예약([1/3] [2/3] …)은 본문 중 이 일정 서비스 구역의 금액 (2026-12-29, lib/noteAmounts)
+    const amt = ownServiceAmounts(s.note || "", s.title || "") ?? fromNote;
     const phone = st?.phone && /^01\d{8,9}$/.test(st.phone) ? st.phone : fromNote.phone;
     return {
       id: String(s.id), date: s.date, title: String(s.title || ""), team: teamOf(s),
       customerName: st?.name || fromNote.name, customerPhone: phone,
-      deposit: st?.deposit || fromNote.deposit, balance: st?.balance || fromNote.balance, total: st?.total ?? 0,
+      deposit: st?.deposit || amt.deposit, balance: st?.balance || amt.balance, total: st?.total ?? 0,
       requests: bySchedule.get(String(s.id)) ?? [],
     };
   });

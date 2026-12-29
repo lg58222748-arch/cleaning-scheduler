@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { ownServiceAmounts } from "@/lib/noteAmounts";
 import { Settlement, PaymentMethod } from "@/types";
 import { fetchSettlement, saveSettlement, updateSchedule as apiUpdateSchedule } from "@/lib/api";
 import { showAlert } from "@/lib/dialog";
@@ -58,10 +59,19 @@ export default function ScheduleSettlement({ scheduleId, scheduleTitle = "", sch
         setQuote(String(data.quote));
         setDeposit(String(data.deposit));
       } else if (scheduleNote) {
-        const qMatch = scheduleNote.match(/견적금액.*[:：]\s*([\d,]+)/);
-        const dMatch = scheduleNote.match(/예\s*약\s*금.*[:：]\s*([\d,]+)/);
-        if (qMatch) setQuote(qMatch[1].replace(/,/g, ""));
-        if (dMatch) setDeposit(dMatch[1].replace(/,/g, ""));
+        // 여러 서비스로 나뉜 예약([1/3] [2/3] [3/3])은 본문 중 이 일정 서비스 구역의 금액으로
+        //   (대표님 2026-12-29 "청소 170000원 새집증후군 70000원 줄눈시공 40000원 이거든 근데 다 170000원으로 등록되네"
+        //    — 예전엔 본문 맨 처음 금액(청소 것)이 세 일정 모두에 채워졌음. lib/noteAmounts)
+        const own = ownServiceAmounts(scheduleNote, scheduleTitle);
+        if (own) {
+          if (own.quote > 0) setQuote(String(own.quote));
+          if (own.deposit > 0) setDeposit(String(own.deposit));
+        } else {
+          const qMatch = scheduleNote.match(/견적금액.*[:：]\s*([\d,]+)/);
+          const dMatch = scheduleNote.match(/예\s*약\s*금.*[:：]\s*([\d,]+)/);
+          if (qMatch) setQuote(qMatch[1].replace(/,/g, ""));
+          if (dMatch) setDeposit(dMatch[1].replace(/,/g, ""));
+        }
       }
       setExtraCharge(data.extraCharge > 0 ? String(data.extraCharge) : "");
       setPaymentMethod(data.paymentMethod);
@@ -75,7 +85,7 @@ export default function ScheduleSettlement({ scheduleId, scheduleTitle = "", sch
       setCustomerPhone(customerPhoneFromSchedule || "");
     }
     setLoading(false);
-  }, [scheduleId, scheduleNote, customerNameFromSchedule, customerPhoneFromSchedule]);
+  }, [scheduleId, scheduleNote, scheduleTitle, customerNameFromSchedule, customerPhoneFromSchedule]);
 
   useEffect(() => { loadSettlement(); }, [loadSettlement]);
 
