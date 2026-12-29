@@ -1,20 +1,23 @@
 // POST /api/tax-requests { username, password, action, ... } — '세무' 탭: 현금영수증 신청 · 세금계산서 발행 · 페이백 신청
 //   2026-12-29 대표님 요청. 규칙 lib/taxRequestRules.ts · 저장 lib/taxRequestStore.ts.
 //   action:
-//     "list"       → 신청 내역 (팀장 = 내가 넣었거나 내 팀 일정 것만 / 대표·관리자·일정관리자·영업 = 전부)
-//     "candidates" → 신청할 일정 고르기 { q? } (팀장 = 본인 일정만) + 금액·고객 미리 채울 값 + 이미 들어온 신청
-//     "create"     → 신청 저장. 앱은 일정을 안 고름 — 적은 고객 이름·연락처가 같은 청소 일정을 서버가 찾아 붙임 (못 찾으면 일정 없이 저장).
-//                    같은 일정(못 찾았으면 같은 연락처)·같은 종류로 처리 전 신청이 있으면 그 신청을 고침
-//     "candidates" 는 예전 '일정 고르기' 화면용 — 지금 화면은 안 씀 (2026-12-29 대표님: 일정 검색 필요 없고 내용만 넣게)
-//     "cancel"     → 처리 전 신청 취소 { id }
-//   로그인 확인을 서버에서 다시 함 (/api/reviews 와 같은 방식) — 팀장이 다른 팀 일정으로 신청하거나 남의 신청을 못 보게.
-//   본사 처리(발행 완료)는 CRM 세무조회 → /api/external/tax-requests.
+//     "list"   → 신청 내역 (관리자 = 전부 / 그 밖 = 내가 넣었거나 내 일정에 붙은 것만)
+//     "lookup" → { name?, phone? } 폼의 이름·연락처 칸으로 일정 조회 (관리자 = 전부 / 팀장 = 본인 배정 일정 / 실장 = 본인이 예약 넣은 일정)
+//                + 금액·고객 미리 채울 값 + 이미 들어온 신청
+//     "create" → 신청 저장. 조회해서 고른 일정이 있으면 그 일정에(본인 일정인지 다시 확인), 없으면 적은 이름·연락처가 같은 일정을
+//                서버가 찾아 붙임 (못 찾으면 일정 없이 저장). 같은 일정(못 찾았으면 같은 연락처)·같은 종류로 처리 전 신청이 있으면 그 신청을 고침
+//     "cancel" → 처리 전 신청 취소 { id }
+//   로그인 확인을 서버에서 다시 함 (/api/reviews 와 같은 방식).
+//   2026-12-29 대표님: "관리자 빼고는 본인들 것만 조회되게끔" — 관리자 = 대표·관리자·일정관리자(앱의 isAdmin 과 같음).
+//     자동 연결(create)은 세무조회 누락을 막으려고 전체 일정에서 찾되, 본인 일정이 아니면 신청자에게 일정 날짜·제목을 내려주지 않음.
+//   본사 처리(발행 완료)는 CRM 재무회계 시트 → /api/external/tax-requests.
 import { NextRequest } from "next/server";
 import { loginUser } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
+import { registrantName } from "@/lib/registrant";
 import type { User } from "@/types";
 import {
-  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, scheduleHasName, sortTaxRequests, type TaxRequest,
+  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, scheduleHasName, sortTaxRequests, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
   getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, saveTaxRequest,
@@ -23,8 +26,8 @@ import {
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-const ALL_ROLES = new Set(["ceo", "admin", "scheduler", "sales"]);
-const ALLOWED_ROLES = new Set([...ALL_ROLES, "field"]);
+const ALL_ROLES = new Set(["ceo", "admin", "scheduler"]); // 관리자 — 전부 조회 (page.tsx isAdmin 과 같은 기준)
+const ALLOWED_ROLES = new Set([...ALL_ROLES, "sales", "field"]);
 const SCHEDULE_COLS = "id, date, title, note, status, member_id, member_name, assigned_to, assigned_to_name";
 
 type ScheduleRow = {
@@ -33,17 +36,12 @@ type ScheduleRow = {
 };
 
 const kstToday = () => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
-const addDays = (iso: string, n: number) => {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-};
 // PostgREST or=(…) 안에 넣는 값 — 큰따옴표로 감싸고 안쪽 따옴표·역슬래시는 풀어 씀
 const orValue = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 const teamOf = (s: ScheduleRow) => String(s.assigned_to_name || s.member_name || "").trim();
 const isInternal = (s: ScheduleRow) => /(휴무|휴가|일정조율|연차|반차|병가)/.test(`${s.title || ""}`);
 
-/** 팀장 본인 일정인지 — 달력 화면(page.tsx baseCalendarSchedules)과 같은 기준 */
+/** 본인 일정인지 — 팀장: 본인에게 배정된 일정(달력 화면 baseCalendarSchedules 와 같은 기준) / 실장: 본인이 예약 넣은 일정(lib/registrant) */
 //   members.linked_username 칸은 DB 에 없을 수 있음(2026-12-29 확인) — 그러면 조회가 실패하고 빈 목록으로 넘어감
 async function linkedMemberIds(user: User): Promise<string[]> {
   const { data, error } = await supabase.from("members").select("id").eq("linked_username", user.username);
@@ -55,45 +53,55 @@ function isMine(s: ScheduleRow, user: User, memberIds: string[]): boolean {
     s.member_name === user.name ||
     s.assigned_to_name === user.name ||
     String(s.assigned_to ?? "") === user.id ||
-    (!!s.member_id && memberIds.includes(String(s.member_id)))
+    (!!s.member_id && memberIds.includes(String(s.member_id))) ||
+    (!!user.name && registrantName(s.title || "", s.note || "") === user.name)
   );
 }
 
-async function candidates(user: User, rawQ: string) {
+const LOOKUP_MAX = 8; // 폼 아래에 보여 주는 조회 결과 수
+
+/** 폼의 이름·연락처 칸으로 일정 조회 — 이름 2글자·번호 4자리부터. 둘 다 적으면 둘 다 맞는 일정만. */
+async function lookup(user: User, rawName: string, rawPhone: string) {
   const all = ALL_ROLES.has(user.role);
+  const name = rawName.replace(/[,()*%\\"]/g, " ").replace(/\s+/g, " ").trim().replace(/님$/, "");
+  const digits = rawPhone.replace(/\D/g, "");
+  const byName = nameKey(name).length >= 2;
+  const byPhone = digits.length >= 4;
+  if (!byName && !byPhone) return [];
   const memberIds = all ? [] : await linkedMemberIds(user);
-  const q = rawQ.replace(/[,()*%\\"]/g, " ").trim();
-  const today = kstToday();
 
   let query = supabase.from("schedules").select(SCHEDULE_COLS).neq("status", "deleted");
   if (!all) {
+    // 본인 일정만 — 배정된 팀장이거나, 제목·본문에 예약 넣은 실장으로 이름이 들어간 일정 (정확한 판정은 아래 isMine)
     const mine = [
       `member_name.eq.${orValue(user.name)}`,
       `assigned_to_name.eq.${orValue(user.name)}`,
       `assigned_to.eq.${orValue(user.id)}`,
       ...(memberIds.length ? [`member_id.in.(${memberIds.map(orValue).join(",")})`] : []),
+      `title.ilike.${orValue(`*${user.name}*`)}`,
+      `note.ilike.${orValue(`*${user.name}*`)}`,
     ];
     query = query.or(mine.join(","));
   }
-  const digits = /^[\d\-.\s]+$/.test(q) ? q.replace(/\D/g, "") : "";
-  if (digits.length >= 4) {
-    // 연락처로 찾기 — 본문 번호 모양이 제각각이라 숫자 사이 구분 기호를 세 글자까지 허용
+  if (byPhone) {
+    // 본문 번호 모양이 제각각이라 숫자 사이 구분 기호를 세 글자까지 허용 (뒷자리 4개만 적어도 찾음)
     const re = digits.split("").join("[-., ~]?[-., ~]?[-., ~]?");
-    query = query.or(`title.match.${orValue(re)},note.match.${orValue(re)}`).order("date", { ascending: false }).limit(60);
-  } else if (q.length >= 2) {
-    const like = orValue(`*${q}*`);
-    query = query.or(`title.ilike.${like},note.ilike.${like},location.ilike.${like}`).order("date", { ascending: false }).limit(60);
-  } else {
-    // 검색어 없음 — 최근 일정 (전체를 보는 사람은 1주 전~3일 뒤, 팀장은 한 달 전~1주 뒤). 그 밖은 이름·연락처로 찾음
-    query = query
-      .gte("date", addDays(today, all ? -7 : -30))
-      .lte("date", addDays(today, all ? 3 : 7))
-      .order("date", { ascending: false })
-      .limit(300);
+    query = query.or(`title.match.${orValue(re)},note.match.${orValue(re)}`);
   }
+  if (byName) {
+    const like = orValue(`*${name}*`);
+    query = query.or(`title.ilike.${like},note.ilike.${like}`);
+  }
+  query = query.order("date", { ascending: false }).limit(60);
   const { data, error } = await query;
   if (error) throw new Error(error.message);
-  const rows = ((data ?? []) as ScheduleRow[]).filter((s) => !isInternal(s) && (all || isMine(s, user, memberIds)));
+  // 오늘과 가까운 일정부터 몇 건만
+  const today = Date.parse(`${kstToday()}T00:00:00Z`);
+  const gap = (s: ScheduleRow) => Math.abs(Date.parse(`${String(s.date).slice(0, 10)}T00:00:00Z`) - today);
+  const rows = ((data ?? []) as ScheduleRow[])
+    .filter((s) => !isInternal(s) && (all || isMine(s, user, memberIds)))
+    .sort((a, b) => gap(a) - gap(b))
+    .slice(0, LOOKUP_MAX);
   const ids = rows.map((s) => String(s.id));
 
   // 금액·고객 미리 채울 값 (정산 저장분) + 이미 들어온 신청
@@ -150,6 +158,16 @@ async function matchSchedule(name: string, phoneDigits: string): Promise<Schedul
   return hits.reduce((best, s) => (gap(s) < gap(best) ? s : best));
 }
 
+/** 신청이 이 사람 일정에 붙은 것인지 (신청 때 적어 둔 배정 팀·예약 실장 기준) */
+const ownsSchedule = (r: TaxRequest, user: User) =>
+  !!r.scheduleId && !!user.name && (r.teamName === user.name || r.registrant === user.name);
+
+/** 앱에 내려줄 모양 — 관리자가 아니고 본인 일정도 아니면 연결된 일정의 날짜·제목·팀을 가림 (연결됐다는 사실만) */
+function forViewer(r: TaxRequest, user: User, all: boolean): TaxRequest {
+  if (all || !r.scheduleId || ownsSchedule(r, user) || (r.requestedBy?.id === user.id && r.requesterOwns !== false)) return r;
+  return { ...r, scheduleDate: "", scheduleTitle: "", teamName: "", registrant: "", scheduleHidden: true };
+}
+
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   if (!body.username || !body.password) return Response.json({ error: "로그인이 필요해요" }, { status: 401 });
@@ -162,12 +180,12 @@ export async function POST(req: NextRequest) {
   try {
     if (action === "list") {
       const list = await listTaxRequests();
-      const mine = all ? list : list.filter((r) => r.requestedBy?.id === user.id || (!!r.teamName && r.teamName === user.name));
-      return Response.json({ scope: all ? "all" : "mine", requests: sortTaxRequests(mine) });
+      const mine = all ? list : list.filter((r) => r.requestedBy?.id === user.id || ownsSchedule(r, user));
+      return Response.json({ scope: all ? "all" : "mine", requests: sortTaxRequests(mine).map((r) => forViewer(r, user, all)) });
     }
 
-    if (action === "candidates") {
-      return Response.json({ schedules: await candidates(user, String(body.q || "")) });
+    if (action === "lookup") {
+      return Response.json({ scope: all ? "all" : "mine", schedules: await lookup(user, String(body.name || ""), String(body.phone || "")) });
     }
 
     if (action === "create") {
@@ -175,8 +193,9 @@ export async function POST(req: NextRequest) {
       if (!checked.ok) return Response.json({ error: checked.error }, { status: 400 });
       const input = checked.value;
       let s: ScheduleRow | null;
+      let owns = true; // 신청자 본인 일정인지 (관리자는 항상 true)
       if (input.scheduleId) {
-        // 일정을 직접 짚어 보낸 경우 (예전 일정 고르기 방식) — 그 일정이 맞는지·내 일정인지 확인
+        // 조회해서 고른 일정 — 그 일정이 맞는지·내 일정인지 다시 확인
         const { data: sched, error } = await supabase.from("schedules").select(SCHEDULE_COLS).eq("id", input.scheduleId).maybeSingle();
         if (error) return Response.json({ error: error.message }, { status: 500 });
         s = sched as ScheduleRow | null;
@@ -185,8 +204,10 @@ export async function POST(req: NextRequest) {
           return Response.json({ error: "내 일정만 신청할 수 있어요" }, { status: 403 });
         }
       } else {
-        // 지금 앱 방식 — 적은 이름·연락처로 청소 일정을 찾음 (못 찾아도 신청은 받음)
+        // 고르지 않고 적기만 한 경우 — 적은 이름·연락처로 청소 일정을 찾음 (못 찾아도 신청은 받음).
+        // 세무조회 누락을 막으려고 전체에서 찾되, 본인 일정이 아니면 신청자에게 일정 내용은 안 내려줌 (forViewer)
         s = await matchSchedule(input.customerName, input.customerPhone || "");
+        if (s && !all) owns = isMine(s, user, await linkedMemberIds(user));
       }
       const scheduleId = s ? String(s.id) : "";
       const now = new Date().toISOString();
@@ -200,12 +221,14 @@ export async function POST(req: NextRequest) {
         scheduleDate: s ? s.date : "",
         scheduleTitle: s ? String(s.title || "").slice(0, 120) : "",
         teamName: s ? teamOf(s) : "",
+        registrant: s ? registrantName(s.title || "", s.note || "") : "",
+        requesterOwns: s ? owns : undefined,
         status: "requested",
         requestedBy: { id: user.id, name: user.name, role: user.role },
         requestedAt: now,
       };
       await saveTaxRequest(request, user.name || user.id);
-      return Response.json({ ok: true, request, replaced: !!existing, matched: !!s });
+      return Response.json({ ok: true, request: forViewer(request, user, all), replaced: !!existing, matched: !!s });
     }
 
     if (action === "cancel") {
@@ -218,7 +241,7 @@ export async function POST(req: NextRequest) {
       }
       const request: TaxRequest = { ...found, status: "cancelled", cancelledAt: new Date().toISOString(), cancelledBy: user.name };
       await saveTaxRequest(request, user.name || user.id);
-      return Response.json({ ok: true, request });
+      return Response.json({ ok: true, request: forViewer(request, user, all) });
     }
 
     return Response.json({ error: "알 수 없는 요청이에요" }, { status: 400 });

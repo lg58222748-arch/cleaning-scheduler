@@ -8,6 +8,9 @@
 //   같은 날 대표님: "일정 검색하는 건 필요없을 것 같고 그냥 내용 넣는 식이면 … 이름 연락처 일치 확인하고 세무조회 부분이랑 연동하면 되잖아"
 //   → 앱에서는 일정을 고르지 않고 고객 이름·연락처와 내용만 적음. 서버가 이름·연락처가 같은 청소 일정을 찾아 붙임(scheduleId).
 //     못 찾으면 scheduleId 는 빈 값 — 신청은 그대로 본사 시트에 올라가고, 세무조회 줄과만 안 이어짐.
+//   같은 날 대표님: "여기에 고객 이름이랑 연락처 검색하면 조회할 수 있게끔 … 관리자 빼고는 본인들 것만 조회되게끔 해야 돼"
+//   → 폼의 이름·연락처 칸에 적으면 아래에 일정이 조회됨(누르면 채워지고 그 일정에 붙음).
+//     조회·신청 내역은 관리자(대표·관리자·일정관리자)만 전부, 팀장은 본인에게 배정된 일정, 실장은 본인이 예약 넣은 일정만.
 //   저장: app_settings 표에 신청 1건 = 1줄 (key 'tax_request:<id>', value = 아래 TaxRequest). → lib/taxRequestStore.ts
 
 export type TaxRequestType = "cash_receipt" | "tax_invoice" | "payback";
@@ -22,6 +25,9 @@ export interface TaxRequest {
   scheduleDate: string; // 청소 날짜 YYYY-MM-DD (신청 때 기준, 일정을 못 찾았으면 "")
   scheduleTitle: string;
   teamName: string; // 배정된 팀 (신청 때 기준)
+  registrant?: string; // 그 일정을 예약 넣은 실장 (신청 때 기준) — 실장 본인 것만 보이게 하는 데 씀
+  requesterOwns?: boolean; // 신청한 사람 본인의 일정이었는지 — 아니면 신청자에게 일정 내용을 안 보여 줌
+  scheduleHidden?: boolean; // (앱에 내려줄 때만) 본인 일정이 아니라 일정 날짜·제목을 가림
   type: TaxRequestType;
   amount: number; // 발행 금액 · 페이백 금액 (원)
   customerName: string;
