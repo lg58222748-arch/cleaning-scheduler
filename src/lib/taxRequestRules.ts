@@ -80,6 +80,12 @@ export function cleanTaxFile(raw: unknown): TaxFile | undefined {
 }
 export const fmtFileSize = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1000))}KB`);
 
+/** 처리 완료 알림 문자 기록 — CRM 이 신청자(담당자)에게 회사 070 문자를 보낸 뒤 남김.
+ *  2026-12-29 대표님: "세무 신청한 거 처리 완료되면 자동 문자 날라가게끔 — 담당자들한테(연락처는 일정관리앱에) … 발행본 링크도 첨부해서,
+ *  고객에게 복사해서 바로 붙여넣을 수 있도록". kind: done = 완료 누른 때 / file = 완료 뒤에 발행본을 붙인 때(주소만 한 번 더) */
+export interface TaxSmsLog { at: string; kind: "done" | "file"; ok: boolean; paths?: string[]; error?: string }
+export const TAX_SMS_LOGS_MAX = 10;
+
 export interface TaxRequest {
   id: string;
   scheduleId: string; // 이름·연락처로 찾은 청소 일정 — 못 찾았으면 ""
@@ -136,6 +142,7 @@ export interface TaxRequest {
   issuedBy?: string;
   issuedAccount?: "corp" | "personal" | ""; // 발행 완료 때 그 일정의 입금계좌 (법인/일반)
   issueNote?: string; // 본사가 신청자에게 남기는 말 (승인번호 등)
+  smsLogs?: TaxSmsLog[]; // 신청자에게 나간 처리 완료 알림 문자 (최근 10개)
   cancelledAt?: string;
   cancelledBy?: string;
   deletedAt?: string; // 본사가 시트에서 지운 때 — 'tax_trash:<id>' 로 옮겨진 줄에만 있음

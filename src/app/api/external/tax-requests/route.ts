@@ -18,13 +18,17 @@
 //   DELETE ?id=<신청 id> body { deletedBy } → { ok } — 본사가 시트에서 신청 삭제 (줄을 'tax_trash:' 로 옮김, 어느 화면에도 안 나옴)
 //   PATCH ?id=…  body { status: "issued" | "requested", issuedBy?, issuedAccount?, issueNote? }
 //         issued = 발행 완료 / requested = 완료 되돌리기. 취소된 신청은 못 바꿈.
+//         처리 전 → 완료로 바뀐 그때는 답에 notify { phone, name, links: [{ path, name, url }] } 가 같이 감 (아래 '처리 완료 알림 문자')
+//   POST  ?id=…  body { action: "notify-info", paths?, by } → { ok: true, request, notify } | { ok: false, reason }
+//                 완료된 신청에 발행본을 나중에 붙였을 때 — 아직 문자로 안 나간 발행본의 보낼 주소
+//                { action: "sms-log", kind: "done" | "file", ok, paths?, error?, by } → { ok, request } — CRM 이 문자를 보낸 뒤 결과를 신청에 남김
 //   신청 기록은 한 곳(app_settings 'tax_request:*')에만 있음 — CRM 은 여기로 읽고 씀.
 import { NextRequest } from "next/server";
 import { supabase } from "@/lib/supabase";
 import {
-  cleanTaxFile, sortTaxRequests, taxHqFolder, TAX_FILE_MAX_BYTES, TAX_FILE_TYPES, TAX_ISSUED_FILES_MAX, type TaxRequest,
+  cleanTaxFile, isMobileNumber, sortTaxRequests, taxHqFolder, TAX_FILE_MAX_BYTES, TAX_FILE_TYPES, TAX_ISSUED_FILES_MAX, TAX_SMS_LOGS_MAX, type TaxRequest, type TaxSmsLog,
 } from "@/lib/taxRequestRules";
-import { getTaxRequest, listTaxRequests, removeTaxFile, saveTaxRequest, signTaxFileUpload, taxFileUrl, trashTaxRequest } from "@/lib/taxRequestStore";
+import { getTaxRequest, listTaxRequests, removeTaxFile, saveTaxRequest, saveTaxShare, signTaxFileUpload, taxFileUrl, taxShareToken, trashTaxRequest } from "@/lib/taxRequestStore";
 import { isScheduleOfName, matchSchedule, SCHEDULE_COLS, schedulesByName, teamOf, type ScheduleRow } from "@/lib/taxRequestMatch";
 import { registrantName } from "@/lib/registrant";
 
@@ -36,6 +40,40 @@ function checkAuth(req: NextRequest): Response | null {
   if (!expectedKey) return Response.json({ error: "server_misconfigured" }, { status: 500 });
   if (req.headers.get("x-api-key") !== expectedKey) return Response.json({ error: "unauthorized" }, { status: 401 });
   return null;
+}
+
+// ── 처리 완료 알림 문자 (2026-12-29 대표님: "세무 신청한 거 처리 완료되면 자동 문자 날라가게끔 — 담당자들한테, 담당자들 연락처는 일정관리앱에 적혀 있어
+//    … 발행본 링크도 첨부해서 날라가게끔, 고객에게 복사해서 바로 붙여넣을 수 있도록") ──
+//   문자는 CRM 이 회사 070 으로 보냄(이 앱에는 문자 보내는 길이 없음). 여기는 보낼 곳과 보낼 주소만 알려 줌:
+//     신청한 사람(앱 사용자)의 휴대폰 번호 + 본사가 붙인 발행본을 고객에게 보낼 주소(/d/<token>, 문자 보낸 때부터 30일).
+//   x-api-key 를 확인한 CRM 서버에만 줌 — CRM 은 이 번호를 화면으로 내려보내지 않음. 탈퇴·승인 전 계정, 링크 신청에는 안 줌.
+type NotifyInfo = { phone: string; name: string; links: { path: string; name: string; url: string }[] };
+
+async function requesterPhone(r: TaxRequest): Promise<string> {
+  const id = String(r.requestedBy?.id || "");
+  if (!id || r.via === "link") return "";
+  const { data, error } = await supabase.from("users").select("phone, status").eq("id", id).maybeSingle();
+  if (error || !data) return "";
+  const row = data as { phone?: unknown; status?: unknown };
+  const digits = String(row.phone ?? "").replace(/\D/g, "");
+  return row.status === "approved" && isMobileNumber(digits) ? digits : "";
+}
+
+/** paths 를 주면 그 발행본만, 없으면 붙어 있는 발행본 전부 */
+async function notifyInfo(req: NextRequest, r: TaxRequest, paths: string[] | null, by: string): Promise<NotifyInfo> {
+  const phone = await requesterPhone(r);
+  const links: NotifyInfo["links"] = [];
+  if (phone) { // 보낼 곳이 없으면 주소도 안 만듦
+    const origin = new URL(req.url).origin;
+    const now = new Date().toISOString();
+    for (const f of r.issuedFiles ?? []) {
+      if (paths && !paths.includes(f.path)) continue;
+      const token = taxShareToken(r.id, f.path);
+      await saveTaxShare({ token, requestId: r.id, path: f.path, sharedAt: now, by });
+      links.push({ path: f.path, name: f.name, url: `${origin}/d/${token}` });
+    }
+  }
+  return { phone, name: String(r.requestedBy?.name || ""), links };
 }
 
 type ScheduleInfo = { date: string; title: string; note: string; depositAccount: string; status: string; team: string };
@@ -182,6 +220,30 @@ export async function POST(req: NextRequest) {
       return Response.json({ ok: true, request });
     }
 
+    if (action === "notify-info") {
+      // 완료된 신청에 발행본을 나중에 붙인 때 — 아직 문자로 안 나간 발행본만
+      if (found.status !== "issued") return Response.json({ ok: false, reason: "not_issued" });
+      const sent = new Set((found.smsLogs ?? []).filter((l) => l.ok).flatMap((l) => l.paths ?? []));
+      const want = Array.isArray(body.paths) ? body.paths.map(String) : null;
+      const paths = files.map((f) => f.path).filter((p) => !sent.has(p) && (!want || want.includes(p)));
+      if (paths.length === 0) return Response.json({ ok: false, reason: "nothing" });
+      return Response.json({ ok: true, request: found, notify: await notifyInfo(req, found, paths, by) });
+    }
+
+    if (action === "sms-log") {
+      const error = String(body.error ?? "").trim().slice(0, 120);
+      const log: TaxSmsLog = {
+        at: new Date().toISOString(),
+        kind: body.kind === "file" ? "file" : "done",
+        ok: body.ok === true,
+        paths: (Array.isArray(body.paths) ? body.paths.map(String) : []).filter((p) => files.some((f) => f.path === p)),
+        ...(error ? { error } : {}),
+      };
+      const request: TaxRequest = { ...found, smsLogs: [...(found.smsLogs ?? []), log].slice(-TAX_SMS_LOGS_MAX) };
+      await saveTaxRequest(request, by);
+      return Response.json({ ok: true, request });
+    }
+
     if (action === "file-sign" || action === "file-commit") {
       if (found.status === "cancelled") return Response.json({ error: "cancelled", message: "신청자가 취소한 신청이에요" }, { status: 409 });
       if (files.length >= TAX_ISSUED_FILES_MAX) return Response.json({ error: "too_many", message: `첨부는 ${TAX_ISSUED_FILES_MAX}개까지예요` }, { status: 400 });
@@ -274,7 +336,9 @@ export async function PATCH(req: NextRequest) {
       request = { ...rest, status: "requested" };
     }
     await saveTaxRequest(request, by || "CRM");
-    return Response.json({ ok: true, request });
+    // 처리 전 → 완료로 바뀐 그때만 알림 문자에 쓸 정보를 같이 줌 (이미 완료인 줄을 다시 저장한 때는 아님). 못 만들어도 완료 처리는 그대로
+    const notify = next === "issued" && found.status !== "issued" ? await notifyInfo(req, request, null, by || "CRM").catch(() => null) : null;
+    return Response.json({ ok: true, request, ...(notify ? { notify } : {}) });
   } catch (e) {
     return Response.json({ error: "db_error", message: e instanceof Error ? e.message.slice(0, 200) : "" }, { status: 502 });
   }
