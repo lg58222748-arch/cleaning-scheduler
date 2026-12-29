@@ -6,6 +6,7 @@
 //                + 금액·고객 미리 채울 값 + 이미 들어온 신청
 //     "load"   → { name, phone } 폼의 돋보기 — 적은 이름·연락처와 **똑같은** 일정 하나의 내용(날짜·시공 종류·예약금·잔금·추가금)을 바로 내려줌.
 //                목록은 없음(여럿이면 오늘과 가장 가까운 날). 관리자 = 전부 / 그 밖 = 본인 일정만. 한 글자라도 다르면 found: false
+//                그 일정이 여러 서비스로 나뉜 예약([1/2] 입주청소 · [2/2] 탄성코트)이면 choices 에 서비스별 내용을 같이 — 폼에서 고르게
 //     "create" → 신청 저장. 조회해서 고른 일정이 있으면 그 일정에(본인 일정인지 다시 확인), 없으면 적은 이름·연락처가 같은 일정을
 //                서버가 찾아 붙임 (못 찾으면 일정 없이 저장). 같은 일정(못 찾았으면 같은 연락처)·같은 종류로 처리 전 신청이 있으면 그 신청을 고침
 //     "cancel" → 처리 전 신청 취소 { id }
@@ -19,7 +20,7 @@
 //     자동 연결(create)은 세무조회 누락을 막으려고 전체 일정에서 찾되, 본인 일정이 아니면 신청자에게 일정 날짜·제목을 내려주지 않음.
 //   본사 처리(발행 완료)는 CRM 재무회계 시트 → /api/external/tax-requests.
 import { NextRequest } from "next/server";
-import { ownServiceAmounts } from "@/lib/noteAmounts";
+import { ownServiceAmounts, splitOfNote } from "@/lib/noteAmounts";
 import { loginUser } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
 import { registrantName } from "@/lib/registrant";
@@ -144,7 +145,12 @@ async function lookup(user: User, rawName: string, rawPhone: string) {
  *  - 똑같은지는 lib/taxRequestRules isExactCustomer (본문 '성함'·'연락처' 줄, 정산에 저장된 이름·연락처)
  *  - 관리자 빼고는 본인 일정만 — 남의 일정은 '없음'과 똑같이 답함 (있는지도 알 수 없게)
  *  - 여럿이면(같은 고객의 지난 일정·나뉜 예약) 오늘과 가장 가까운 날, 같은 날이면 제목 순([1/3] 먼저). count 로 몇 건이었는지만 알려 줌
- *  - 내려주는 것은 날짜·시공 종류·금액뿐 (이름·연락처·주소·제목은 안 내려줌 — 적은 사람이 이미 아는 것만) */
+ *  - 내려주는 것은 날짜·시공 종류·금액뿐 (이름·연락처·주소·제목은 안 내려줌 — 적은 사람이 이미 아는 것만)
+ *  같은 날 이어서 대표님(입주청소 [1/2] · 탄성코트 [2/2] 로 나뉜 예약 화면): "이렇게 입주청소, 탄성코트 두개 나눠져 있는건 돋보기 누르면
+ *  2개중에 선택하게끔해줘"
+ *  - 고른 일정이 나뉜 예약이고 짝 일정(같은 고객 · 같은 [n/m] 의 m · 45일 안 — 서비스마다 날짜가 다를 수 있음)이 내 일정 안에 더 있으면
+ *    choices = 서비스별 내용([1/m] 부터). 폼이 '서비스 선택'을 띄우고 고른 것을 채움. 짝이 남의 팀 일정이면 안 보이므로 고를 것도 없음.
+ *  - schedule(가장 가까운 것)은 그대로 같이 내려줌 — 아직 새 화면을 안 받은 앱은 전처럼 그것을 채움 */
 async function loadExact(user: User, rawName: string, rawPhone: string) {
   const all = ALL_ROLES.has(user.role);
   const name = rawName.replace(/\s+/g, " ").trim().slice(0, 60);
@@ -180,18 +186,33 @@ async function loadExact(user: User, rawName: string, rawPhone: string) {
   if (!hits.length) return none;
   const today = Date.parse(`${kstToday()}T00:00:00Z`);
   const gap = (s: ScheduleRow) => Math.abs(Date.parse(`${String(s.date).slice(0, 10)}T00:00:00Z`) - today);
-  const s = [...hits].sort((a, b) => gap(a) - gap(b) || String(a.title || "").localeCompare(String(b.title || "")))[0];
-  const saved = settle.get(String(s.id));
-  // 여러 서비스로 나뉜 예약([1/3] [2/3] …)은 본문 중 이 일정 서비스 구역의 금액 (lib/noteAmounts)
-  const amt = ownServiceAmounts(s.note || "", s.title || "") ?? customerFromNote(s.note || "");
-  return {
-    found: true as const,
-    count: hits.length,
-    schedule: {
-      id: String(s.id), date: String(s.date).slice(0, 10), service: serviceOfTitle(s.title || ""),
+  const sorted = [...hits].sort((a, b) => gap(a) - gap(b) || String(a.title || "").localeCompare(String(b.title || "")));
+  const s = sorted[0];
+  const splitOf = (x: ScheduleRow) => { const sp = splitOfNote(x.note || "", x.title || ""); return sp && sp.total >= 2 ? sp : null; };
+  const view = (x: ScheduleRow) => {
+    const saved = settle.get(String(x.id));
+    // 여러 서비스로 나뉜 예약([1/3] [2/3] …)은 본문 중 이 일정 서비스 구역의 금액 (lib/noteAmounts)
+    const amt = ownServiceAmounts(x.note || "", x.title || "") ?? customerFromNote(x.note || "");
+    return {
+      id: String(x.id), date: String(x.date).slice(0, 10),
+      service: splitOf(x)?.service.split("/")[0].trim().slice(0, 20) || serviceOfTitle(x.title || ""), // 나뉜 예약 = '[1/2]/' 뒤 서비스 이름 (뒤에 붙은 '/메모' 는 뺌)
       deposit: saved?.deposit || amt.deposit, balance: saved?.balance || amt.balance, extra: saved?.extra || 0,
-    },
+    };
   };
+  // 나뉜 예약의 짝 일정들 — 서비스(번호)마다 하나씩, 같은 번호가 여럿이면 오늘과 가까운 것
+  let choices: ReturnType<typeof view>[] | undefined;
+  const sp0 = splitOf(s);
+  if (sp0) {
+    const at = (x: ScheduleRow) => Date.parse(`${String(x.date).slice(0, 10)}T00:00:00Z`);
+    const byIndex = new Map<number, ScheduleRow>();
+    for (const x of sorted) {
+      const sp = splitOf(x);
+      if (!sp || sp.total !== sp0.total || Math.abs(at(x) - at(s)) > 45 * 86400_000) continue;
+      if (!byIndex.has(sp.index)) byIndex.set(sp.index, x);
+    }
+    if (byIndex.size >= 2) choices = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, x]) => view(x));
+  }
+  return { found: true as const, count: hits.length, schedule: view(s), ...(choices ? { choices } : {}) };
 }
 
 /** 신청이 이 사람 일정에 붙은 것인지 (신청 때 적어 둔 배정 팀·예약 실장 기준) */

@@ -32,6 +32,10 @@
 //       현금영수증 = 총 거래금액(예약금 + 잔금 + 추가금) / 페이백 = 채울 칸 없음(일정을 찾았다는 표시만)
 //     목록·후보는 안 띄움. 적는 동안 저절로 조회하지 않음(전에 뺀 방식). 불러온 뒤 이름·연락처를 고치면 불러온 일정은 풀림(금액은 그대로 둠).
 //     신청할 때 불러온 일정 id 를 같이 보내 그 일정에 붙임 — 안 불러왔으면 전처럼 서버가 이름·연락처로 찾음. 링크 화면(user = null)에는 없음.
+//   이어서 대표님(입주청소 [1/2] · 탄성코트 [2/2] 로 나뉜 예약을 불러온 화면): "이렇게 입주청소, 탄성코트 두개 나눠져 있는건 돋보기 누르면
+//     2개중에 선택하게끔해줘" → 나뉜 예약이면 바로 채우지 않고 연락처 아래 '서비스 선택' 줄(입주청소 · 12/29(화) / 탄성코트 · 12/26(토))을 띄움.
+//     고르면 그 서비스 일정의 금액·날짜·품목이 채워지고 그 일정에 신청이 붙음. 다른 쪽을 누르면 바로 바뀜. 안 고르고 신청은 막음.
+//     (나뉜 예약이 아닌 것 — 같은 고객의 예전 일정 — 은 전처럼 오늘과 가장 가까운 날 하나를 바로 채움)
 //   같은 날 대표님: "청소앱 없는 사람을 위해서 그냥 링크도 만들어 줄 수 있어? 현금영수증 · 세금계산서 · 페이백 발행"
 //   → 로그인 없이 여는 화면 /tax (components/TaxPublic) 이 이 폼을 그대로 씀: user = null 이면 '링크 신청'.
 //     링크 신청은 넣기만 됨 — 신청 내역·취소·파일 보기 없음, 서버는 /api/tax-requests/public (일정을 찾았는지도 안 알려 줌).
@@ -232,7 +236,9 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
 
   const phoneDigits = customerPhone.replace(/\D/g, "");
   // 돋보기로 불러온 일정 (없으면 null) · 조회 상태 — 2026-12-29 대표님 "돋보기 버튼 … 내용이 바로 불러와지게끔"
-  const [loaded, setLoaded] = useState<{ id: string; date: string; service: string; deposit: number; balance: number; extra: number; count: number } | null>(null);
+  type LoadedItem = { id: string; date: string; service: string; deposit: number; balance: number; extra: number };
+  const [loaded, setLoaded] = useState<(LoadedItem & { count: number }) | null>(null);
+  const [choices, setChoices] = useState<LoadedItem[] | null>(null); // 여러 서비스로 나뉜 예약이면 서비스별 내용 — 고른 것이 loaded
   const [look, setLook] = useState<"" | "loading" | "need" | "none" | "error">("");
   const lookKey = useRef(""); // 지금 기다리는 조회 (이름|번호) — 기다리는 사이 칸을 고치면 그 결과는 버림
   const autoItem = useRef(""); // 조회가 채운 품목 · 작성일자 · 금액 — 직접 적은 값과 구분하려고
@@ -376,10 +382,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     setBizNumber(""); setBizName(""); setCeoName(""); setEmailId(""); setEmailHost(""); setBizAddress(""); setBizType(""); setBizItem("");
     setBankName(""); setAccountNumber(""); setAccountHolder("");
     setMemo(""); setFormErr(null);
-    setLoaded(null); setLook(""); lookKey.current = ""; autoItem.current = ""; autoDate.current = ""; autoFill.current = null;
+    setLoaded(null); setChoices(null); setLook(""); lookKey.current = ""; autoItem.current = ""; autoDate.current = ""; autoFill.current = null;
   };
   // 이름·연락처를 고치면 불러온 일정은 풀림 (채워 둔 금액은 그대로 — 신청할 때 서버가 적힌 이름·연락처로 다시 찾음)
-  const dropLoaded = () => { lookKey.current = ""; setLoaded(null); setLook(""); };
+  const dropLoaded = () => { lookKey.current = ""; setLoaded(null); setChoices(null); setLook(""); };
   const openMenu = (t: TaxRequestType) => { resetForm(); setOpenedAt(kstStamp()); setMode(t); };
   const goHome = () => { setFormErr(null); setMode("home"); };
   // 주소에 종류가 적혀 있으면(/tax?type=…) 처음부터 그 폼을 엶
@@ -436,40 +442,49 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   };
 
   // ── 돋보기: 적은 이름·연락처와 똑같은 일정의 내용을 바로 불러옴 (목록 없음 · 한 글자라도 다르면 안 불러옴 — 서버 action 'load') ──
+  // 앞서 불러와 채워 둔 칸 — 그 뒤 손대지 않았으면 비움 (못 찾았는데 앞 손님 금액이 남아 있지 않게)
+  const undoFill = () => {
+    const a = autoFill.current;
+    if (a && type === "tax_invoice" && depositAmt === a.parts[0] && balanceAmt === a.parts[1] && extraAmt === a.parts[2]) {
+      setDepositAmt(""); setBalanceAmt(""); setExtraAmt(""); syncAmount(["", "", ""], vatMode);
+    }
+    if (a && type === "cash_receipt" && amount === a.amount) setAmount("");
+    if (dateTouched && writeDate === autoDate.current) setDateTouched(false);
+    if (autoItem.current && itemName === autoItem.current) setItemName("");
+    autoFill.current = null; autoDate.current = ""; autoItem.current = "";
+  };
   const runLookup = async () => {
     if (look === "loading") return;
     (document.activeElement as HTMLElement | null)?.blur?.(); // 키보드를 내려 채워진 칸이 보이게
     const nm = customerName.trim();
-    if (nameKey(nm).length < 2 || !isFullPhone(phoneDigits)) { setLoaded(null); setLook("need"); return; }
+    if (nameKey(nm).length < 2 || !isFullPhone(phoneDigits)) { setLoaded(null); setChoices(null); setLook("need"); return; }
     const key = `${nameKey(nm)}|${phoneDigits}`;
     lookKey.current = key;
-    setLoaded(null);
+    setLoaded(null); setChoices(null);
     setLook("loading");
-    const r = await call<{ found: boolean; reason?: string; count?: number; schedule?: { id: string; date: string; service: string; deposit: number; balance: number; extra: number } }>(
-      { action: "load", name: nm, phone: phoneDigits }
-    );
+    const r = await call<{ found: boolean; reason?: string; count?: number; schedule?: LoadedItem; choices?: LoadedItem[] }>({ action: "load", name: nm, phone: phoneDigits });
     if (lookKey.current !== key) return; // 기다리는 사이 이름·연락처를 고쳤으면 버림
     if (!r.ok) { setLook("error"); return; }
     const s = r.data.schedule;
-    // 앞서 다른 손님 것을 불러와 채워 둔 칸 — 그 뒤 손대지 않았으면 비움 (못 찾았는데 앞 손님 금액이 남아 있지 않게)
-    const undoFill = () => {
-      const a = autoFill.current;
-      if (a && type === "tax_invoice" && depositAmt === a.parts[0] && balanceAmt === a.parts[1] && extraAmt === a.parts[2]) {
-        setDepositAmt(""); setBalanceAmt(""); setExtraAmt(""); syncAmount(["", "", ""], vatMode);
-      }
-      if (a && type === "cash_receipt" && amount === a.amount) setAmount("");
-      if (dateTouched && writeDate === autoDate.current) setDateTouched(false);
-      if (autoItem.current && itemName === autoItem.current) setItemName("");
-      autoFill.current = null; autoDate.current = ""; autoItem.current = "";
-    };
     if (!r.data.found || !s) {
       if (r.data.reason === "need") { setLook("need"); return; }
       undoFill();
       setLook("none");
       return;
     }
-    setLoaded({ ...s, count: r.data.count ?? 1 });
+    // 여러 서비스로 나뉜 예약 — 바로 채우지 않고 '서비스 선택'을 띄움 (고르면 pickChoice 가 채움)
+    if ((r.data.choices?.length ?? 0) >= 2) { undoFill(); setChoices(r.data.choices ?? null); setLook(""); return; }
+    applyLoaded(s, r.data.count ?? 1);
+  };
+  const pickChoice = (id: string) => {
+    const s = choices?.find((x) => x.id === id);
+    if (s && s.id !== loaded?.id) applyLoaded(s, 1);
+  };
+  // 불러온 일정 하나의 내용을 칸에 채움
+  const applyLoaded = (s: LoadedItem, count: number) => {
+    setLoaded({ ...s, count });
     setLook("");
+    setFormErr(null);
     const c = (n: number) => (n > 0 ? withCommas(String(n)) : "");
     const sum = s.deposit + s.balance + s.extra;
     if (sum <= 0) { undoFill(); return; } // 일정에 금액이 안 적혀 있음 — 찾았다는 표시만
@@ -493,7 +508,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     if (!loaded) return "";
     const what = `${dayLabel(loaded.date)}${loaded.service ? ` ${loaded.service}` : ""} 일정`;
     const sum = loaded.deposit + loaded.balance + loaded.extra;
-    const many = loaded.count > 1 ? ` (같은 이름·연락처 일정 ${loaded.count}건 중 오늘과 가장 가까운 날)` : "";
+    const many = !choices && loaded.count > 1 ? ` (같은 이름·연락처 일정 ${loaded.count}건 중 오늘과 가장 가까운 날)` : "";
     if (type === "payback") return `${what}을 찾았어요 — 금액·계좌는 직접 적어 주세요${many}`;
     if (sum <= 0) return `${what}을 찾았어요 — 일정에 금액이 안 적혀 있어 금액은 직접 적어 주세요${many}`;
     if (type === "cash_receipt") {
@@ -511,6 +526,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const submit = async () => {
     if (sending) return;
     if (certBusy) { setFormErr("사업자등록증을 올리는 중이에요 — 잠시만 기다려 주세요"); return; }
+    if (choices && !loaded) { setFormErr(`어느 서비스 건인지 골라 주세요 (${choices.map((c) => c.service || "일정").join(" · ")})`); return; }
     if (type === "tax_invoice" && quoteBase > 0 && !vatMode) { setFormErr("부가세 포함 · 별도를 골라 주세요"); return; }
     if (type === "tax_invoice" && !writeDateValue) { setFormErr("작성일자를 골라 주세요"); return; }
     const raw = {
@@ -630,7 +646,28 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       </button>
     </div>
   );
-  const lookupMsg = !user ? null : loaded ? (
+  // 나뉜 예약의 서비스 고르기 — 고르는 순간 그 서비스 일정의 내용이 채워짐
+  const choiceRadio = !choices ? null : (
+    <span data-tax-choices>
+      <HtRadio<string>
+        name="tax-load-choice"
+        value={loaded?.id ?? ""}
+        options={choices.map((c) => [c.id, `${c.service || "일정"} · ${dayLabel(c.date)}`])}
+        onChange={pickChoice}
+      />
+    </span>
+  );
+  const choiceRow = !choices ? null : (
+    <HtRow label="서비스 선택" required>
+      {choiceRadio}
+      {!loaded && <div className="text-[11px] leading-snug break-keep font-semibold text-red-500">어느 서비스 건인지 골라 주세요</div>}
+    </HtRow>
+  );
+  const lookupMsg = !user ? null : choices && !loaded ? (
+    <div data-tax-lookup-msg="pick" className="text-[11.5px] leading-snug break-keep font-semibold text-blue-600">
+      여러 서비스로 나뉜 예약이에요 ({choices.map((c) => c.service || "일정").join(" · ")}) — 아래에서 고르면 내용을 불러와요.
+    </div>
+  ) : loaded ? (
     <div data-tax-lookup-msg="ok" className="text-[11.5px] leading-snug break-keep font-semibold text-emerald-700">✓ {loadedText}</div>
   ) : look === "none" ? (
     <div data-tax-lookup-msg="none" className="text-[11.5px] leading-snug break-keep font-semibold text-red-500">
@@ -751,6 +788,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
             <HtTable>
               <HtRow label="고객 이름" required>{nameInput}</HtRow>
               <HtRow label="고객 연락처" required>{phoneWithLookup}{lookupMsg}</HtRow>
+              {choiceRow}
             </HtTable>
 
             <HtSection>거래정보 등록</HtSection>
@@ -834,6 +872,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
             <HtTable>
               <HtRow label="고객 이름" required>{nameInput}</HtRow>
               <HtRow label="고객 연락처" required>{phoneWithLookup}{lookupMsg}</HtRow>
+              {choiceRow}
               {/* 2026-12-29 대표님: "이름 연락처 밑에 예약금 잔금 추가금 이렇게 3개 기록하고 바로 밑에 견적금액 총합 얼만지 계산되게끔" */}
               <HtRow label="예약금">{moneyRow(depositAmt, typeQuote(setDepositAmt, 0))}</HtRow>
               <HtRow label="잔금">{moneyRow(balanceAmt, typeQuote(setBalanceAmt, 1))}</HtRow>
@@ -1054,6 +1093,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                   <label className={labelCls}>고객 연락처</label>
                   {phoneWithLookup}
                   {lookupMsg && <div className="mt-1">{lookupMsg}</div>}
+                  {choiceRadio && <div className="mt-1">{choiceRadio}</div>}
                 </div>
               </div>
             </div>
