@@ -33,7 +33,7 @@ import { shrinkImage } from "@/lib/shrinkImage";
 import {
   checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
-  TAX_FILE_MAX_BYTES, taxIssuedFileLabel, taxShareText, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
+  TAX_FILE_MAX_BYTES, TAX_IMAGE_TYPE_RE, TAX_VIEW_SECONDS, taxIssuedFileLabel, taxShareText, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType,
 } from "@/lib/taxRequestRules";
 import { HtCols, HtRadio, HtRow, HtSection, HtTable, HT_BTN_LINE, HT_BTN_MAIN, HT_FIXED, HT_INPUT } from "@/components/TaxFormParts";
@@ -116,17 +116,43 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [listLoaded, setListLoaded] = useState(false);
   const [listFilter, setListFilter] = useState<ListFilter>("all");
   const shareUrls = useRef<Record<string, string>>({}); // 발행본 경로 → 보낼 주소 (목록과 같이 받아 둠 — 보내기를 누르는 순간 바로 쓰려고)
+  // 첨부 경로 → 보는 주소 (목록과 같이 받아 둠 — [보기]를 누르는 순간 사진을 바로 열려고). 주소는 1시간짜리라 받은 시각을 같이 적어 둠
+  //   2026-12-29 대표님: "이미지 열고 있으면 렉 오지게 걸리던데" — 전에는 누를 때마다 서버에서 주소를 받아 온 뒤에야 창이 떴음
+  const viewUrls = useRef<Record<string, { url: string; at: number }>>({});
+  const warmed = useRef<Map<string, HTMLImageElement>>(new Map()); // 미리 받아 둔 사진 (경로 → 그림) — 붙들고 있어야 다시 안 받음
+  const freshView = (path: string): string | null => {
+    const v = viewUrls.current[path];
+    return v && Date.now() - v.at < (TAX_VIEW_SECONDS - 600) * 1000 ? v.url : null;
+  };
+  // 최근 신청의 사진 몇 장은 목록이 뜬 뒤 한가할 때 미리 받아 둠 → 누르면 기다림 없이 보임 (PDF·오래된 것은 누를 때 받음)
+  const warmViews = useCallback((list: TaxRequest[]) => {
+    const todo: [string, string][] = [];
+    for (const r of list) {
+      for (const f of [...(r.issuedFiles ?? []), ...(r.bizCert ? [r.bizCert] : [])]) {
+        const v = viewUrls.current[f.path];
+        if (todo.length < 4 && v && TAX_IMAGE_TYPE_RE.test(f.type || "") && !warmed.current.has(f.path)) todo.push([f.path, v.url]);
+      }
+    }
+    if (todo.length === 0) return;
+    const run = () => { for (const [p, url] of todo) { const im = new Image(); im.decoding = "async"; im.src = url; warmed.current.set(p, im); } };
+    const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
+    if (idle) idle(run, { timeout: 1500 }); else setTimeout(run, 300);
+  }, []);
   const loadList = useCallback(async () => {
     setListLoading(true);
-    const r = await call<{ scope: string; requests: TaxRequest[]; shares?: Record<string, string> }>({ action: "list" });
+    const r = await call<{ scope: string; requests: TaxRequest[]; shares?: Record<string, string>; views?: Record<string, string> }>({ action: "list" });
     setListLoading(false);
     if (!r.ok) { setErr(r.error); return; }
     setErr(null);
     shareUrls.current = r.data.shares ?? {};
+    // 아직 쓸 수 있는 주소는 그대로 둠 (주소가 바뀌면 이미 받아 둔 사진을 또 받게 됨)
+    const now = Date.now();
+    for (const [p, url] of Object.entries(r.data.views ?? {})) if (!freshView(p)) viewUrls.current[p] = { url, at: now };
+    warmViews(r.data.requests ?? []);
     setRequests(r.data.requests ?? []);
     setScope(r.data.scope === "all" ? "all" : "mine");
     setListLoaded(true);
-  }, [call]);
+  }, [call, warmViews]);
 
   // 탭을 처음 열 때 신청 내역을 불러옴
   const listStarted = useRef(false);
@@ -175,7 +201,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [cert, setCert] = useState<TaxFile | null>(null);
   const [certBusy, setCertBusy] = useState(false);
   const certInput = useRef<HTMLInputElement>(null);
-  const [certView, setCertView] = useState<{ url: string; name: string } | null>(null); // 신청 내역에서 사진 크게 보기
+  // 신청 내역에서 사진 크게 보기 — 창은 누르는 즉시 뜨고(url 이 아직 없으면 '불러오는 중'), 사진이 다 뜨면 loaded
+  const [certView, setCertView] = useState<{ id: string; path?: string; filePath: string; name: string; url: string | null; retried?: boolean; error?: string } | null>(null);
+  const [certLoaded, setCertLoaded] = useState(false);
+  const viewSeq = useRef(0); // 늦게 온 답이 그 사이 닫았거나 바꾼 창을 건드리지 않게
   // 신청에 안 붙은 채 버려지는 파일은 지움 (서버가 본인 파일·안 붙은 파일인지 다시 확인)
   const dropCert = (c: TaxFile | null) => { if (c && user) void call({ action: "file-remove", path: c.path }); }; // 링크 화면은 지우기 없음(본인 확인을 못 해서)
   const pickCert = async (file: File) => {
@@ -202,11 +231,44 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const removeCert = () => { dropCert(cert); setCert(null); };
   // path 없이 = 신청자가 붙인 사업자등록증, path = 본사가 붙인 발행본
   const openCert = async (r: TaxRequest, path?: string) => {
+    const file = path ? r.issuedFiles?.find((f) => f.path === path) : r.bizCert;
+    const ready = file ? freshView(file.path) : null;
+    const isImage = !!file && TAX_IMAGE_TYPE_RE.test(file.type || "");
+    // 사진은 앱 안에서 크게 — 창부터 바로 띄우고, 주소가 이미 있으면 서버를 안 기다림
+    if (file && isImage) {
+      const seq = ++viewSeq.current;
+      setCertLoaded(false);
+      setCertView({ id: r.id, path, filePath: file.path, name: file.name, url: ready });
+      if (ready) return;
+      const res = await call<{ url: string; name: string; type: string }>({ action: "file-url", id: r.id, path });
+      if (viewSeq.current !== seq) return;
+      if (!res.ok) { setCertView((v) => v && { ...v, error: res.error }); return; }
+      viewUrls.current[file.path] = { url: res.data.url, at: Date.now() };
+      setCertView((v) => v && { ...v, url: res.data.url });
+      return;
+    }
+    // PDF 등은 새 창 (일정 첨부와 같은 방식) — 주소가 이미 있으면 누른 그 자리에서 바로 엶
+    if (ready) { if (!window.open(ready, "_blank")) window.location.href = ready; return; }
     const res = await call<{ url: string; name: string; type: string }>({ action: "file-url", id: r.id, path });
     if (!res.ok) { await showAlert(res.error); return; }
-    // 사진은 앱 안에서 크게, PDF 등은 새 창 (일정 첨부와 같은 방식)
-    if (/^image\/(jpeg|png|webp|gif)$/i.test(res.data.type)) setCertView({ url: res.data.url, name: res.data.name });
+    if (file) viewUrls.current[file.path] = { url: res.data.url, at: Date.now() };
+    if (TAX_IMAGE_TYPE_RE.test(res.data.type)) { ++viewSeq.current; setCertLoaded(false); setCertView({ id: r.id, path, filePath: file?.path ?? "", name: res.data.name, url: res.data.url, retried: true }); }
     else if (!window.open(res.data.url, "_blank")) window.location.href = res.data.url;
+  };
+  const closeCertView = () => { ++viewSeq.current; setCertView(null); };
+  // 받아 둔 주소가 그새 못 쓰게 됐으면(시간이 지났거나 본사가 파일을 바꿈) 서버에서 새로 받아 한 번만 다시 엶
+  const retryCertView = async () => {
+    const v = certView;
+    if (!v) return;
+    if (v.retried) { setCertView({ ...v, error: "사진을 불러오지 못했어요" }); return; }
+    const seq = ++viewSeq.current;
+    delete viewUrls.current[v.filePath];
+    setCertView({ ...v, url: null, retried: true });
+    const res = await call<{ url: string; name: string; type: string }>({ action: "file-url", id: v.id, path: v.path });
+    if (viewSeq.current !== seq) return;
+    if (!res.ok) { setCertView((c) => c && { ...c, error: res.error }); return; }
+    if (v.filePath) viewUrls.current[v.filePath] = { url: res.data.url, at: Date.now() };
+    setCertView((c) => c && { ...c, url: res.data.url });
   };
 
   // ── 본사 발행본: 카톡 등으로 보내기 · 문자로 보내기 (2026-12-29 대표님: "다운로드 받거나 카톡으로 보내거나 문자로 보낼 수 있는 기능이 있어야 — 팀장들이 좀 불편하다네")
@@ -946,18 +1008,42 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
         <div
           className="fixed inset-0 z-[80] bg-black/90 flex flex-col"
           style={{ paddingTop: "var(--safe-top)", paddingBottom: "var(--safe-bottom)" }}
-          onClick={() => setCertView(null)}
+          onClick={closeCertView}
         >
           <div className="flex items-center justify-between px-4 py-3 shrink-0" onClick={(e) => e.stopPropagation()}>
             <span className="text-white text-sm font-medium truncate pr-3">{certView.name}</span>
             <div className="flex items-center gap-2 shrink-0">
-              <button type="button" onClick={() => window.open(certView.url, "_blank")} className="text-[11px] px-2.5 py-1.5 rounded-lg bg-white/15 text-white font-bold active:bg-white/25">원본 보기</button>
-              <button type="button" onClick={() => setCertView(null)} className="w-9 h-9 rounded-full bg-white/15 text-white text-lg leading-none active:bg-white/25" aria-label="닫기">×</button>
+              {certView.url && <button type="button" onClick={() => certView.url && window.open(certView.url, "_blank")} className="text-[11px] px-2.5 py-1.5 rounded-lg bg-white/15 text-white font-bold active:bg-white/25">원본 보기</button>}
+              <button type="button" onClick={closeCertView} className="w-9 h-9 rounded-full bg-white/15 text-white text-lg leading-none active:bg-white/25" aria-label="닫기">×</button>
             </div>
           </div>
-          <div className="flex-1 min-h-0 flex items-center justify-center p-2">
-            {/* eslint-disable-next-line @next/next/no-img-element -- 잠깐 쓰는 서명 주소라 최적화 대상이 아님 */}
-            <img src={certView.url} alt={certView.name} className="max-w-full max-h-full object-contain" onClick={(e) => e.stopPropagation()} />
+          <div className="relative flex-1 min-h-0 flex items-center justify-center p-2">
+            {certView.error ? (
+              <p className="text-white/80 text-sm text-center px-6">{certView.error}</p>
+            ) : (
+              <>
+                {!certLoaded && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 pointer-events-none" data-tax-view-loading>
+                    <div className="w-8 h-8 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    <span className="text-white/70 text-xs">불러오는 중…</span>
+                  </div>
+                )}
+                {certView.url && (
+                  /* eslint-disable-next-line @next/next/no-img-element -- 잠깐 쓰는 서명 주소라 최적화 대상이 아님 */
+                  <img
+                    key={certView.url}
+                    src={certView.url}
+                    alt={certView.name}
+                    decoding="async"
+                    className="max-w-full max-h-full object-contain"
+                    style={{ opacity: certLoaded ? 1 : 0 }}
+                    onLoad={() => setCertLoaded(true)}
+                    onError={retryCertView}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                )}
+              </>
+            )}
           </div>
         </div>
       )}

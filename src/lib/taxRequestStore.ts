@@ -145,6 +145,17 @@ export async function taxFileUrl(path: string, seconds = 600, downloadName?: str
   return downloadName ? `${data.signedUrl}${data.signedUrl.includes("?") ? "&" : "?"}download=${encodeURIComponent(downloadName)}` : data.signedUrl;
 }
 
+/** 여러 파일의 보는 주소를 한 번에 (경로 → 주소) — 앱 신청 내역과 같이 내려줌. 없는 파일은 빠지고, 실패하면 빈 값(앱은 누를 때 따로 받아 옴) */
+export async function taxFileUrls(paths: string[], seconds: number): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const uniq = [...new Set(paths.filter(Boolean))];
+  if (uniq.length === 0) return out;
+  const { data, error } = await supabase.storage.from(FILE_BUCKET).createSignedUrls(uniq, seconds);
+  if (error || !data) return out;
+  for (const d of data) if (d.path && d.signedUrl && !d.error) out[d.path] = d.signedUrl;
+  return out;
+}
+
 /** 그 폴더에 최근 올라온 파일 수 — 링크 신청 첨부가 한꺼번에 몰리는 것 막는 데 씀 (세지 못하면 0) */
 export async function countRecentTaxFiles(folder: string, withinMs: number): Promise<number> {
   const { data, error } = await supabase.storage.from(FILE_BUCKET).list(folder, { limit: 100, sortBy: { column: "created_at", order: "desc" } });

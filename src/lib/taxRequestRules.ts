@@ -293,6 +293,11 @@ export function taxDoneWord(t?: TaxRequestType): string {
 export const taxIssuedFileLabel = (t?: TaxRequestType) => (t === "payback" ? "보낸 내역" : "발행본");
 /** 발행본을 고객에게 보낼 때 쓰는 주소(/d/<token>)가 열려 있는 날수 — 보낼 때마다 다시 30일 */
 export const TAX_SHARE_DAYS = 30;
+// 앱 신청 내역과 같이 내려주는 '보는 주소'가 살아 있는 시간(초) · 한 번에 미리 만들어 두는 파일 수
+//   2026-12-29 대표님: "이미지 열고 있으면 렉 오지게 걸리던데" — 누를 때마다 서버에서 주소를 받아 온 뒤에야 사진 창을 열던 것을, 목록과 같이 미리 받아 두게 함
+export const TAX_VIEW_SECONDS = 3600;
+export const TAX_VIEW_PRELINK_MAX = 60;
+export const TAX_IMAGE_TYPE_RE = /^image\/(jpeg|png|webp|gif)$/i; // 앱 안에서 크게 보는 사진 (그 밖은 새 창)
 export const TAX_SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
 /** 고객에게 보내는 글 (카톡 · 문자 공통) */
 export function taxShareText(t: TaxRequestType, url: string): string {

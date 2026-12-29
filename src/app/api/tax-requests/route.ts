@@ -9,6 +9,7 @@
 //     "cancel" → 처리 전 신청 취소 { id }
 //     "file-sign"   → { fileName, fileType, size } 세금계산서에 붙일 사업자등록증을 올릴 주소 (본인 폴더 'u-<id>/…')
 //     "file-remove" → { path } 신청 전에 지운 첨부 (본인이 올렸고 어느 신청에도 안 붙은 파일만)
+//     "list" 는 신청과 함께 shares(발행본 보낼 주소) · views(첨부 보는 주소, 1시간)를 같이 내려줌 — 앱이 누르는 순간 바로 열게.
 //     "file-url"    → { id, path?, download? } 그 신청의 사업자등록증(path 없음) 또는 본사가 붙인 발행본(path) 보는 주소 (볼 수 있는 신청만, 10분). download = 내려받는 주소
 //     "file-share"  → { id, path } 본사가 붙인 발행본을 고객에게 보낼 주소 /d/<token> (볼 수 있는 신청만, 30일 — 사업자등록증은 안 됨)
 //   로그인 확인을 서버에서 다시 함 (/api/reviews 와 같은 방식).
@@ -22,10 +23,10 @@ import { registrantName } from "@/lib/registrant";
 import type { User } from "@/types";
 import {
   checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, sortTaxRequests,
-  taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, TAX_SHARE_DAYS, taxShareText, type TaxRequest,
+  taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, TAX_SHARE_DAYS, TAX_VIEW_PRELINK_MAX, TAX_VIEW_SECONDS, taxShareText, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
-  ensureTaxShares, getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, saveTaxShare, signTaxFileUpload, taxFileUrl, taxShareToken,
+  ensureTaxShares, getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, saveTaxShare, signTaxFileUpload, taxFileUrl, taxFileUrls, taxShareToken,
 } from "@/lib/taxRequestStore";
 
 import { isInternal, kstToday, matchSchedule, orValue, SCHEDULE_COLS, schedulesByName, teamOf, type ScheduleRow } from "@/lib/taxRequestMatch";
@@ -167,8 +168,16 @@ export async function POST(req: NextRequest) {
           if ((Date.parse(r.requestedAt) || 0) >= since) fresh.push({ requestId: r.id, path: f.path });
         }
       }
-      await ensureTaxShares(fresh, user.name).catch((e) => console.error("[tax-requests] share prepare", e)); // 실패해도 목록은 내려줌
-      return Response.json({ scope: all ? "all" : "mine", requests: sortTaxRequests(mine).map((r) => forViewer(r, user, all)), shares });
+      // 첨부(발행본·사업자등록증)마다 '보는 주소'도 같이 — 앱이 [보기]를 누르는 순간 서버를 안 기다리고 사진을 열게.
+      //   볼 수 있는 신청(mine)의 파일만, 최근 신청부터 TAX_VIEW_PRELINK_MAX 개. 그 밖·시간이 지난 것은 누를 때 file-url 로 받음.
+      const sorted = sortTaxRequests(mine);
+      const viewPaths: string[] = [];
+      for (const r of sorted) for (const f of [...(r.issuedFiles ?? []), ...(r.bizCert ? [r.bizCert] : [])]) if (f?.path && viewPaths.length < TAX_VIEW_PRELINK_MAX) viewPaths.push(f.path);
+      const [views] = await Promise.all([
+        taxFileUrls(viewPaths, TAX_VIEW_SECONDS).catch((e) => { console.error("[tax-requests] view prepare", e); return {} as Record<string, string>; }),
+        ensureTaxShares(fresh, user.name).catch((e) => console.error("[tax-requests] share prepare", e)), // 실패해도 목록은 내려줌
+      ]);
+      return Response.json({ scope: all ? "all" : "mine", requests: sorted.map((r) => forViewer(r, user, all)), shares, views });
     }
 
     if (action === "lookup") {
