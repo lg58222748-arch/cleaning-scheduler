@@ -73,6 +73,39 @@ export async function trashTaxRequest(req: TaxRequest, by: string): Promise<void
   if (del.error) throw new Error(del.error.message);
 }
 
+// ── 발행본을 고객에게 보내는 주소 — 'tax_share:<token>' 한 줄 = 파일 하나 (2026-12-29 대표님:
+//   "발행본 같은 경우 다운로드 받거나 카톡으로 보내거나 문자로 보낼 수 있는 기능이 있어야") ──
+//   token 은 짐작할 수 없는 22글자. 주소(/d/<token>)는 신청·파일이 남아 있고 보낸 지 TAX_SHARE_DAYS 일 안일 때만 열림.
+const SHARE_PREFIX = "tax_share:";
+export type TaxShare = { token: string; requestId: string; path: string; sharedAt: string; by: string };
+const toShare = (v: unknown): TaxShare | null => {
+  const x = v as Partial<TaxShare> | null;
+  return x && typeof x === "object" && x.token && x.requestId && x.path ? (x as TaxShare) : null;
+};
+export async function getTaxShare(token: string): Promise<TaxShare | null> {
+  const { data, error } = await supabase.from("app_settings").select("key, value").eq("key", `${SHARE_PREFIX}${token}`).maybeSingle();
+  if (error) throw new Error(error.message);
+  return toShare((data as { value?: unknown } | null)?.value);
+}
+/** 같은 파일을 전에 보낸 적이 있으면 그 주소를 다시 씀 */
+export async function findTaxShare(requestId: string, path: string): Promise<TaxShare | null> {
+  const { data, error } = await supabase
+    .from("app_settings")
+    .select("key, value")
+    .like("key", `${SHARE_PREFIX}%`)
+    .eq("value->>requestId", requestId)
+    .eq("value->>path", path)
+    .limit(1);
+  if (error) throw new Error(error.message);
+  return toShare((data as { value?: unknown }[] | null)?.[0]?.value);
+}
+export async function saveTaxShare(share: TaxShare): Promise<void> {
+  const { error } = await supabase
+    .from("app_settings")
+    .upsert({ key: `${SHARE_PREFIX}${share.token}`, value: share, updated_at: share.sharedAt, updated_by: share.by }, { onConflict: "key" });
+  if (error) throw new Error(error.message);
+}
+
 // ── 첨부 파일 (세금계산서 — 사업자등록증 · 본사 발행본) ──
 const FILE_BUCKET = "tax-request-files";
 const FILE_BUCKET_MAX = 10 * 1024 * 1024;
@@ -97,9 +130,12 @@ export async function signTaxFileUpload(path: string): Promise<string> {
 }
 
 /** 볼 수 있는 주소 (기본 10분) — 파일이 없으면 null. 올라갔는지 확인하는 데도 씀 */
-export async function taxFileUrl(path: string, seconds = 600): Promise<string | null> {
+//   downloadName 을 주면 열지 않고 그 이름으로 내려받는 주소 (앱의 '저장')
+export async function taxFileUrl(path: string, seconds = 600, downloadName?: string): Promise<string | null> {
   const { data, error } = await supabase.storage.from(FILE_BUCKET).createSignedUrl(path, seconds);
-  return error || !data?.signedUrl ? null : data.signedUrl;
+  if (error || !data?.signedUrl) return null;
+  // 내려받는 이름은 직접 붙임 — 라이브러리(storage-js 2.103)의 download 옵션은 한글 이름을 두 번 바꿔서 깨진 이름으로 받아짐
+  return downloadName ? `${data.signedUrl}${data.signedUrl.includes("?") ? "&" : "?"}download=${encodeURIComponent(downloadName)}` : data.signedUrl;
 }
 
 /** 그 폴더에 최근 올라온 파일 수 — 링크 신청 첨부가 한꺼번에 몰리는 것 막는 데 씀 (세지 못하면 0) */

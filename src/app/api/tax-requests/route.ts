@@ -9,11 +9,13 @@
 //     "cancel" → 처리 전 신청 취소 { id }
 //     "file-sign"   → { fileName, fileType, size } 세금계산서에 붙일 사업자등록증을 올릴 주소 (본인 폴더 'u-<id>/…')
 //     "file-remove" → { path } 신청 전에 지운 첨부 (본인이 올렸고 어느 신청에도 안 붙은 파일만)
-//     "file-url"    → { id, path? } 그 신청의 사업자등록증(path 없음) 또는 본사가 붙인 발행본(path) 보는 주소 (볼 수 있는 신청만, 10분)
+//     "file-url"    → { id, path?, download? } 그 신청의 사업자등록증(path 없음) 또는 본사가 붙인 발행본(path) 보는 주소 (볼 수 있는 신청만, 10분). download = 내려받는 주소
+//     "file-share"  → { id, path } 본사가 붙인 발행본을 고객에게 보낼 주소 /d/<token> (볼 수 있는 신청만, 30일 — 사업자등록증은 안 됨)
 //   로그인 확인을 서버에서 다시 함 (/api/reviews 와 같은 방식).
 //   2026-12-29 대표님: "관리자 빼고는 본인들 것만 조회되게끔" — 관리자 = 대표·관리자·일정관리자(앱의 isAdmin 과 같음).
 //     자동 연결(create)은 세무조회 누락을 막으려고 전체 일정에서 찾되, 본인 일정이 아니면 신청자에게 일정 날짜·제목을 내려주지 않음.
 //   본사 처리(발행 완료)는 CRM 재무회계 시트 → /api/external/tax-requests.
+import { randomBytes } from "node:crypto";
 import { NextRequest } from "next/server";
 import { loginUser } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
@@ -21,10 +23,10 @@ import { registrantName } from "@/lib/registrant";
 import type { User } from "@/types";
 import {
   checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, sortTaxRequests,
-  taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, type TaxRequest,
+  taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, TAX_SHARE_DAYS, TAX_SHARE_TOKEN_RE, taxShareText, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
-  getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, signTaxFileUpload, taxFileUrl,
+  findTaxShare, getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, saveTaxShare, signTaxFileUpload, taxFileUrl,
 } from "@/lib/taxRequestStore";
 
 import { isInternal, kstToday, matchSchedule, orValue, SCHEDULE_COLS, teamOf, type ScheduleRow } from "@/lib/taxRequestMatch";
@@ -187,9 +189,22 @@ export async function POST(req: NextRequest) {
       const file = wantPath ? found?.issuedFiles?.find((f) => f.path === wantPath) : found?.bizCert;
       if (!found || !file) return Response.json({ error: "첨부한 파일이 없어요" }, { status: 404 });
       if (!all && found.requestedBy?.id !== user.id && !ownsSchedule(found, user)) return Response.json({ error: "볼 수 없는 신청이에요" }, { status: 403 });
-      const url = await taxFileUrl(file.path);
+      const url = await taxFileUrl(file.path, 600, body.download ? file.name || "file" : undefined);
       if (!url) return Response.json({ error: "파일을 찾지 못했어요" }, { status: 404 });
       return Response.json({ url, name: file.name, type: file.type });
+    }
+
+    if (action === "file-share") {
+      // 본사가 붙인 발행본만 — 고객에게 카톡·문자로 보낼 주소. 같은 파일은 같은 주소를 다시 쓰고, 보낼 때마다 30일이 새로 시작됨
+      const found = await getTaxRequest(String(body.id || ""));
+      const wantPath = String(body.path || "");
+      const file = wantPath ? found?.issuedFiles?.find((f) => f.path === wantPath) : undefined;
+      if (!found || !file) return Response.json({ error: "첨부한 파일이 없어요" }, { status: 404 });
+      if (!all && found.requestedBy?.id !== user.id && !ownsSchedule(found, user)) return Response.json({ error: "볼 수 없는 신청이에요" }, { status: 403 });
+      const old = await findTaxShare(found.id, file.path);
+      const token = old?.token && TAX_SHARE_TOKEN_RE.test(old.token) ? old.token : randomBytes(16).toString("base64url");
+      await saveTaxShare({ token, requestId: found.id, path: file.path, sharedAt: new Date().toISOString(), by: user.name });
+      return Response.json({ url: `${new URL(req.url).origin}/d/${token}`, text: taxShareText(found.type, `${new URL(req.url).origin}/d/${token}`), days: TAX_SHARE_DAYS });
     }
 
     if (action === "create") {

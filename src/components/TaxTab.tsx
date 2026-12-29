@@ -27,6 +27,7 @@
 //   규칙은 lib/taxRequestRules.ts.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@/types";
+import { Share } from "@capacitor/share";
 import { showAlert, showConfirm } from "@/lib/dialog";
 import { shrinkImage } from "@/lib/shrinkImage";
 import {
@@ -54,6 +55,7 @@ const LINK_MENU_HINT: Record<TaxRequestType, string> = {
 };
 const BANKS = ["국민", "신한", "우리", "하나", "농협", "기업", "카카오뱅크", "토스뱅크", "새마을금고", "우체국"];
 // 이메일 뒷부분 — 홈택스의 '직접입력' 목록처럼 고르면 채워짐
+const ISSUED_BTN = "inline-flex items-center px-2 py-1.5 rounded-lg border border-gray-300 bg-white text-xs font-semibold text-gray-700 active:bg-gray-50 disabled:opacity-50";
 const EMAIL_HOSTS = ["naver.com", "gmail.com", "daum.net", "hanmail.net", "nate.com", "kakao.com"];
 // 폼을 연 시각 (한국 시간) — 홈택스 '거래일자'처럼 보여 줌
 const kstStamp = () => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 19).replace("T", " ");
@@ -203,6 +205,66 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     // 사진은 앱 안에서 크게, PDF 등은 새 창 (일정 첨부와 같은 방식)
     if (/^image\/(jpeg|png|webp|gif)$/i.test(res.data.type)) setCertView({ url: res.data.url, name: res.data.name });
     else if (!window.open(res.data.url, "_blank")) window.location.href = res.data.url;
+  };
+
+  // ── 본사 발행본: 저장 · 카톡 등으로 보내기 · 문자로 보내기 (2026-12-29 대표님: "다운로드 받거나 카톡으로 보내거나 문자로 보낼 수 있는 기능이 있어야 — 팀장들이 좀 불편하다네") ──
+  //   저장 = 내려받는 주소를 새 창으로 (앱에서는 휴대폰 브라우저가 받아 '다운로드' 폴더에 넣음).
+  //   보내기 = 파일 자체가 아니라 30일 동안 열리는 주소를 보냄 (앱 껍데기가 파일을 직접 넘길 수 없어서 — 받는 사람은 주소를 눌러 봄).
+  const [fileBusy, setFileBusy] = useState(""); // 지금 처리 중인 단추 ("<path>|save" 등) — 두 번 눌림 막기
+  const shareCache = useRef(new Map<string, string>()); // path → 보낼 글 (두 번째부터는 서버를 안 기다림)
+  const saveIssued = async (r: TaxRequest, path: string) => {
+    if (fileBusy) return;
+    setFileBusy(`${path}|save`);
+    try {
+      const res = await call<{ url: string }>({ action: "file-url", id: r.id, path, download: true });
+      if (!res.ok) { await showAlert(res.error); return; }
+      if (!window.open(res.data.url, "_blank")) window.location.href = res.data.url;
+    } finally {
+      setFileBusy("");
+    }
+  };
+  const shareTextOf = async (r: TaxRequest, path: string): Promise<string | null> => {
+    const hit = shareCache.current.get(path);
+    if (hit) return hit;
+    const res = await call<{ url: string; text: string }>({ action: "file-share", id: r.id, path });
+    if (!res.ok) { await showAlert(res.error); return null; }
+    shareCache.current.set(path, res.data.text);
+    return res.data.text;
+  };
+  const sendIssuedKakao = async (r: TaxRequest, path: string) => {
+    if (fileBusy) return;
+    setFileBusy(`${path}|kakao`);
+    try {
+      const text = await shareTextOf(r, path);
+      if (!text) return;
+      const cancelled = (e: unknown) => /cancel|abort/i.test(`${(e as Error)?.name || ""} ${(e as Error)?.message || ""}`);
+      // 1) 앱: 휴대폰의 '공유' 창 (카카오톡 · 문자 · 메일 등을 고름) 2) 브라우저의 공유 3) 안 되면 글을 복사
+      try { await Share.share({ text }); return; } catch (e) { if (cancelled(e)) return; }
+      if (navigator.share) {
+        try { await navigator.share({ text }); return; } catch (e) { if (cancelled(e)) return; }
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        await showAlert("보낼 글을 복사했어요.\n카톡 대화창에 붙여 넣어 보내 주세요.");
+      } catch {
+        await showAlert(`아래 글을 복사해서 보내 주세요.\n\n${text}`);
+      }
+    } finally {
+      setFileBusy("");
+    }
+  };
+  const sendIssuedSms = async (r: TaxRequest, path: string) => {
+    if (fileBusy) return;
+    setFileBusy(`${path}|sms`);
+    try {
+      const text = await shareTextOf(r, path);
+      if (!text) return;
+      const phone = (r.customerPhone || "").replace(/\D/g, "");
+      const isIOS = /iPhone|iPad/i.test(navigator.userAgent);
+      window.location.href = `sms:${phone}${isIOS ? "&" : "?"}body=${encodeURIComponent(text)}`;
+    } finally {
+      setFileBusy("");
+    }
   };
 
   const resetForm = () => {
@@ -849,18 +911,28 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                     {atLabel(r.issuedAt || "")} 본사 {taxDoneWord(r.type)}{r.issueNote ? ` — ${r.issueNote}` : ""}
                   </div>
                 )}
-                {/* 본사가 CRM 에서 붙인 발행본 — 누르면 사진은 앱 안에서, PDF 는 새 창 */}
+                {/* 본사가 CRM 에서 붙인 발행본 — 보기(사진은 앱 안에서, PDF 는 새 창) · 저장 · 카톡 등으로 보내기 · 문자로 보내기 */}
                 {!!r.issuedFiles?.length && (
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  <div className="mt-1.5 space-y-1.5">
                     {r.issuedFiles.map((f, i) => (
-                      <button
-                        key={f.path}
-                        type="button"
-                        onClick={() => openCert(r, f.path)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold text-emerald-700 active:bg-emerald-50"
-                      >
-                        {taxIssuedFileLabel(r.type)}{r.issuedFiles!.length > 1 ? ` ${i + 1}` : ""} 보기
-                      </button>
+                      <div key={f.path} className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openCert(r, f.path)}
+                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold text-emerald-700 active:bg-emerald-50"
+                        >
+                          {taxIssuedFileLabel(r.type)}{r.issuedFiles!.length > 1 ? ` ${i + 1}` : ""} 보기
+                        </button>
+                        <button type="button" disabled={!!fileBusy} onClick={() => saveIssued(r, f.path)} className={ISSUED_BTN}>
+                          {fileBusy === `${f.path}|save` ? "…" : "저장"}
+                        </button>
+                        <button type="button" disabled={!!fileBusy} onClick={() => sendIssuedKakao(r, f.path)} className={ISSUED_BTN}>
+                          {fileBusy === `${f.path}|kakao` ? "…" : "카톡 보내기"}
+                        </button>
+                        <button type="button" disabled={!!fileBusy} onClick={() => sendIssuedSms(r, f.path)} className={ISSUED_BTN}>
+                          {fileBusy === `${f.path}|sms` ? "…" : "문자 보내기"}
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}

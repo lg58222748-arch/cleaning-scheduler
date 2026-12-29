@@ -287,6 +287,13 @@ export function taxDoneWord(t?: TaxRequestType): string {
 
 /** 본사가 붙인 파일을 부르는 말 */
 export const taxIssuedFileLabel = (t?: TaxRequestType) => (t === "payback" ? "보낸 내역" : "발행본");
+/** 발행본을 고객에게 보낼 때 쓰는 주소(/d/<token>)가 열려 있는 날수 — 보낼 때마다 다시 30일 */
+export const TAX_SHARE_DAYS = 30;
+export const TAX_SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
+/** 고객에게 보내는 글 (카톡 · 문자 공통) */
+export function taxShareText(t: TaxRequestType, url: string): string {
+  return `[새집느낌] ${taxTypeLabel(t)} ${taxIssuedFileLabel(t)} 보내드려요.\n아래 주소를 누르면 보실 수 있어요. (${TAX_SHARE_DAYS}일 동안 열려요)\n${url}`;
+}
 export function taxStatusLabel(s: TaxRequestStatus, t?: TaxRequestType): string {
   return s === "issued" ? taxDoneWord(t) : s === "cancelled" ? "신청 취소" : "본사 확인 중";
 }
