@@ -1,4 +1,4 @@
-// POST /api/tax-requests { username, password, action, ... } — '세무' 탭: 현금영수증·세금계산서 발행 신청
+// POST /api/tax-requests { username, password, action, ... } — '세무' 탭: 현금영수증 신청 · 세금계산서 발행 · 페이백 신청
 //   2026-12-29 대표님 요청. 규칙 lib/taxRequestRules.ts · 저장 lib/taxRequestStore.ts.
 //   action:
 //     "list"       → 신청 내역 (팀장 = 내가 넣었거나 내 팀 일정 것만 / 대표·관리자·일정관리자·영업 = 전부)
@@ -180,7 +180,8 @@ export async function POST(req: NextRequest) {
       if (!found) return Response.json({ error: "신청을 찾지 못했어요" }, { status: 404 });
       if (!all && found.requestedBy?.id !== user.id) return Response.json({ error: "내가 넣은 신청만 취소할 수 있어요" }, { status: 403 });
       if (found.status !== "requested") {
-        return Response.json({ error: found.status === "issued" ? "이미 발행이 끝난 신청이에요" : "이미 취소된 신청이에요" }, { status: 409 });
+        const doneWord = found.type === "payback" ? "지급" : "발행";
+        return Response.json({ error: found.status === "issued" ? `이미 ${doneWord}이 끝난 신청이에요` : "이미 취소된 신청이에요" }, { status: 409 });
       }
       const request: TaxRequest = { ...found, status: "cancelled", cancelledAt: new Date().toISOString(), cancelledBy: user.name };
       await saveTaxRequest(request, user.name || user.id);

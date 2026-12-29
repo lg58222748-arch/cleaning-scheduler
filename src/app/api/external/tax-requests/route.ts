@@ -1,9 +1,10 @@
 // /api/external/tax-requests — CRM 세무조회가 쓰는 세무 신청 연동 (x-api-key = EXTERNAL_API_KEY)
-//   2026-12-29 대표님 요청: 앱 '세무' 탭으로 들어온 현금영수증·세금계산서 발행 신청을 본사가 CRM 에서 보고,
+//   2026-12-29 대표님 요청: 앱 '세무' 탭으로 들어온 현금영수증·세금계산서·페이백 신청을 본사가 CRM 에서 보고,
 //   발행한 뒤 '발행 완료'로 바꾸면 앱 신청 내역과 CRM 세무조회에 같이 반영.
 //   GET   ?status=requested|issued|cancelled (없으면 전부)
 //         → { requests: [{ ...신청, schedule: { date, title, note, depositAccount, status, team } | null }] }
 //           schedule 은 CRM 이 법인/일반을 판정하는 데 씀 (입금계좌 기록 → 없으면 예약 넣은 실장 기준).
+//   GET   ?count=1 → { counts: { cash_receipt, tax_invoice, payback } } — 처리 전 신청 수만 (CRM 메뉴 옆 숫자용, 가벼움)
 //   PATCH ?id=…  body { status: "issued" | "requested", issuedBy?, issuedAccount?, issueNote? }
 //         issued = 발행 완료 / requested = 완료 되돌리기. 취소된 신청은 못 바꿈.
 //   신청 기록은 한 곳(app_settings 'tax_request:*')에만 있음 — CRM 은 여기로 읽고 씀.
@@ -59,9 +60,15 @@ async function scheduleInfo(ids: string[]): Promise<Map<string, ScheduleInfo>> {
 export async function GET(req: NextRequest) {
   const auth = checkAuth(req);
   if (auth) return auth;
-  const status = new URL(req.url).searchParams.get("status");
+  const params = new URL(req.url).searchParams;
+  const status = params.get("status");
   const wanted = status === "requested" || status === "issued" || status === "cancelled" ? status : undefined;
   try {
+    if (params.get("count") === "1") {
+      const counts: Record<string, number> = { cash_receipt: 0, tax_invoice: 0, payback: 0 };
+      for (const r of await listTaxRequests({ status: "requested" })) counts[r.type] = (counts[r.type] ?? 0) + 1;
+      return Response.json({ counts });
+    }
     const list = sortTaxRequests(await listTaxRequests({ status: wanted }));
     const info = await scheduleInfo(list.map((r) => r.scheduleId));
     return Response.json({ requests: list.map((r) => ({ ...r, schedule: info.get(r.scheduleId) ?? null })) });

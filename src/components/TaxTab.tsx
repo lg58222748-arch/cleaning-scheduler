@@ -1,14 +1,15 @@
 "use client";
 
-// 세무 탭 — 현금영수증·세금계산서 발행 신청. 2026-12-29 대표님 요청.
-//   팀장·실장이 일정을 골라 신청 → 본사가 발행하고 CRM 세무조회에서 '발행 완료' → 여기 '신청 내역'이 발행 완료로 바뀜.
+// 세무 탭 — 현금영수증 신청 · 세금계산서 발행 · 페이백 신청 (메뉴 세 개). 2026-12-29 대표님 요청.
+//   첫 화면 = 메뉴 세 개 + 신청 내역. 메뉴를 누르면 일정 고르기 → 그 종류의 신청 폼.
+//   팀장·실장이 신청 → 본사가 처리하고 CRM 재무회계 시트에서 '발행 완료'(페이백은 '지급 완료') → 여기 '신청 내역'이 바뀜.
 //   팀장은 본인 일정·본인 신청만 (서버 /api/tax-requests 가 로그인 확인 뒤 거름). 규칙은 lib/taxRequestRules.ts.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@/types";
 import { showAlert, showConfirm } from "@/lib/dialog";
 import {
   checkTaxRequestInput, findOpenRequest, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
-  taxNumberLabel, taxStatusLabel, taxTypeLabel,
+  taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType,
 } from "@/lib/taxRequestRules";
 
@@ -16,8 +17,18 @@ type Candidate = {
   id: string; date: string; title: string; team: string; customerName: string; customerPhone: string;
   deposit: number; balance: number; total: number; requests: TaxRequest[];
 };
-type View = "new" | "list";
+type Mode = "home" | TaxRequestType; // home = 메뉴 세 개 + 신청 내역
 type ListFilter = "all" | "requested" | "issued";
+
+// 메뉴 설명 한 줄
+const MENU_HINT: Record<TaxRequestType, string> = {
+  cash_receipt: "고객이 현금영수증을 원할 때",
+  tax_invoice: "사업자 고객이 세금계산서를 원할 때",
+  payback: "페이백 받을 계좌를 적어 본사에 신청",
+};
+const BANKS = ["국민", "신한", "우리", "하나", "농협", "기업", "카카오뱅크", "토스뱅크", "새마을금고", "우체국"];
+// 신청 버튼 글자 — 세금계산서는 본사가 발행하는 것이라 '발행 신청'
+const submitLabel = (t: TaxRequestType) => (t === "tax_invoice" ? "세금계산서 발행 신청" : taxMenuLabel(t));
 
 const WD = ["일", "월", "화", "수", "목", "금", "토"];
 const dayLabel = (d: string) =>
@@ -58,7 +69,7 @@ function Segmented<T extends string>({ value, options, onChange }: { value: T; o
 }
 
 export default function TaxTab({ user, active }: { user: User; active: boolean }) {
-  const [view, setView] = useState<View>("new");
+  const [mode, setMode] = useState<Mode>("home");
   const [err, setErr] = useState<string | null>(null);
 
   // ── 서버 호출 ──
@@ -138,7 +149,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
 
   // ── 신청 폼 ──
   const [picked, setPicked] = useState<Candidate | null>(null);
-  const [type, setType] = useState<TaxRequestType>("cash_receipt");
+  const type: TaxRequestType = mode === "home" ? "cash_receipt" : mode;
   const [amount, setAmount] = useState("");
   const [purpose, setPurpose] = useState<CashReceiptPurpose>("income");
   const [receiptNumber, setReceiptNumber] = useState("");
@@ -150,18 +161,25 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   const [bizAddress, setBizAddress] = useState("");
   const [bizType, setBizType] = useState("");
   const [bizItem, setBizItem] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [accountNumber, setAccountNumber] = useState("");
+  const [accountHolder, setAccountHolder] = useState("");
   const [memo, setMemo] = useState("");
   const [formErr, setFormErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
+  const openMenu = (t: TaxRequestType) => { setPicked(null); setFormErr(null); setMode(t); };
+  const goHome = () => { setPicked(null); setFormErr(null); setMode("home"); };
+
   const pick = (c: Candidate) => {
     setPicked(c);
-    setType("cash_receipt");
-    setAmount(c.total || c.balance ? (c.total || c.balance).toLocaleString("ko-KR") : "");
+    // 페이백 금액은 건마다 달라 비워 둠 (현금영수증·세금계산서는 현장 결제 금액으로 미리 채움)
+    setAmount(type !== "payback" && (c.total || c.balance) ? (c.total || c.balance).toLocaleString("ko-KR") : "");
     setPurpose("income");
     setReceiptNumber(c.customerPhone ? fmtPhoneNumber(c.customerPhone) : "");
     setCustomerName(c.customerName || "");
     setBizNumber(""); setBizName(""); setCeoName(""); setEmail(""); setBizAddress(""); setBizType(""); setBizItem("");
+    setBankName(""); setAccountNumber(""); setAccountHolder("");
     setMemo("");
     setFormErr(null);
   };
@@ -189,7 +207,8 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
     if (!picked || sending) return;
     const raw = {
       scheduleId: picked.id, type, amount, customerName, purpose, receiptNumber,
-      bizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem, memo,
+      bizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem,
+      bankName, accountNumber, accountHolder, memo,
     };
     const checked = checkTaxRequestInput(raw);
     if (!checked.ok) { setFormErr(checked.error); return; }
@@ -199,7 +218,9 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
       `${taxTypeLabel(v.type)} ${won(v.amount)}\n` +
       (v.type === "cash_receipt"
         ? `${purposeLabel(v.purpose)} · ${taxNumberLabel(v)}\n`
-        : `${v.bizName} · ${fmtBizNumber(v.bizNumber || "")}\n`) +
+        : v.type === "payback"
+          ? `${taxNumberLabel(v)}\n`
+          : `${v.bizName} · ${fmtBizNumber(v.bizNumber || "")}\n`) +
       (openSame ? "\n앞서 넣은 같은 신청이 이 내용으로 바뀌어요.\n" : "") +
       "\n본사에 신청할까요?";
     if (!(await showConfirm(summary))) return;
@@ -207,9 +228,13 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
     const r = await call<{ request: TaxRequest; replaced: boolean }>({ action: "create", ...v });
     setSending(false);
     if (!r.ok) { setFormErr(r.error); return; }
-    await showAlert("신청했어요.\n본사에서 발행하면 '신청 내역'에 발행 완료로 바뀌어요.");
+    await showAlert(
+      v.type === "payback"
+        ? "신청했어요.\n본사에서 보내면 '신청 내역'에 지급 완료로 바뀌어요."
+        : "신청했어요.\n본사에서 발행하면 '신청 내역'에 발행 완료로 바뀌어요."
+    );
     setPicked(null);
-    setView("list");
+    setMode("home");
     setListFilter("all");
     loadList();
     loadCands(q);
@@ -229,45 +254,65 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
     return { requested, issued, all: requests.length };
   }, [requests]);
   const shown = useMemo(() => (listFilter === "all" ? requests : requests.filter((r) => r.status === listFilter)), [requests, listFilter]);
+  // 메뉴 옆 '확인 중 N' — 종류별 처리 전 신청 수
+  const pendingByType = useMemo(() => {
+    const m: Record<TaxRequestType, number> = { cash_receipt: 0, tax_invoice: 0, payback: 0 };
+    for (const r of requests) if (r.status === "requested" && r.type in m) m[r.type]++;
+    return m;
+  }, [requests]);
 
   const refresh = () => { loadList(); loadCands(q); };
 
   return (
     <div className="h-full overflow-y-auto bg-gray-50">
       <div className="p-3 space-y-2 pb-24 max-w-lg mx-auto">
-        {/* 머리 */}
-        <div className="bg-white rounded-xl border border-gray-200 p-3">
-          <div className="flex items-center justify-between">
-            <div className="text-base font-bold text-gray-900">세무 신청</div>
-            <button type="button" onClick={refresh} disabled={listLoading || candLoading} className="text-xs text-blue-500 disabled:text-gray-300">
-              {listLoading || candLoading ? "불러오는 중…" : "새로고침"}
-            </button>
+        {/* ── 첫 화면: 메뉴 세 개 ── */}
+        {mode === "home" && (
+          <>
+            <div className="bg-white rounded-xl border border-gray-200 p-3">
+              <div className="flex items-center justify-between">
+                <div className="text-base font-bold text-gray-900">세무 신청</div>
+                <button type="button" onClick={refresh} disabled={listLoading || candLoading} className="text-xs text-blue-500 disabled:text-gray-300">
+                  {listLoading || candLoading ? "불러오는 중…" : "새로고침"}
+                </button>
+              </div>
+              <div className="mt-0.5 text-xs text-gray-500 leading-relaxed break-keep">
+                아래에서 골라 본사에 신청해요. 본사에서 처리하면 신청 내역이 <b className="text-emerald-600">완료</b>로 바뀌어요.
+              </div>
+            </div>
+
+            {TAX_REQUEST_TYPES.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => openMenu(t)}
+                className="w-full text-left bg-white rounded-xl border border-gray-200 px-4 py-3.5 flex items-center gap-3 active:bg-gray-50"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[16px] font-bold text-gray-900">{taxMenuLabel(t)}</div>
+                  <div className="mt-0.5 text-xs text-gray-500">{MENU_HINT[t]}</div>
+                </div>
+                {pendingByType[t] > 0 && (
+                  <span className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700">확인 중 {pendingByType[t]}</span>
+                )}
+                <span className="shrink-0 text-xl leading-none text-gray-300" aria-hidden>›</span>
+              </button>
+            ))}
+          </>
+        )}
+
+        {/* ── 메뉴 안: 머리 (뒤로 + 이름) ── */}
+        {mode !== "home" && (
+          <div className="bg-white rounded-xl border border-gray-200 px-3 py-2.5 flex items-center gap-2">
+            <button type="button" onClick={goHome} className="shrink-0 px-2 py-1 -ml-1 text-sm text-blue-500 active:bg-gray-50 rounded-lg">‹ 뒤로</button>
+            <div className="text-base font-bold text-gray-900">{taxMenuLabel(type)}</div>
           </div>
-          <div className="mt-0.5 text-xs text-gray-500 leading-relaxed">
-            현금영수증·세금계산서 발행을 본사에 신청해요. 본사에서 발행하면 신청 내역이 <b className="text-emerald-600">발행 완료</b>로 바뀌어요.
-          </div>
-          <div className="mt-2 grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => setView("new")}
-              className={`py-2 rounded-lg text-sm border ${view === "new" ? "bg-gray-900 border-gray-900 text-white font-semibold" : "bg-white border-gray-300 text-gray-700"}`}
-            >
-              신청하기
-            </button>
-            <button
-              type="button"
-              onClick={() => setView("list")}
-              className={`py-2 rounded-lg text-sm border ${view === "list" ? "bg-gray-900 border-gray-900 text-white font-semibold" : "bg-white border-gray-300 text-gray-700"}`}
-            >
-              신청 내역{counts.requested > 0 ? ` · 확인 중 ${counts.requested}` : ""}
-            </button>
-          </div>
-        </div>
+        )}
 
         {err && <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg p-3">{err}</div>}
 
-        {/* ── 신청하기: 일정 고르기 ── */}
-        {view === "new" && !picked && (
+        {/* ── 일정 고르기 ── */}
+        {mode !== "home" && !picked && (
           <>
             <div className="bg-white rounded-xl border border-gray-200 p-3">
               <label className={labelCls}>어느 일정인가요?</label>
@@ -304,7 +349,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                   {c.deposit > 0 && <span>예약금 {won(c.deposit)}</span>}
                   {c.requests.map((r) => (
                     <span key={r.id} className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${statusCls(r.status)}`}>
-                      {taxTypeLabel(r.type)} {taxStatusLabel(r.status)}
+                      {taxTypeLabel(r.type)} {taxStatusLabel(r.status, r.type)}
                     </span>
                   ))}
                 </div>
@@ -313,8 +358,8 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
           </>
         )}
 
-        {/* ── 신청하기: 폼 ── */}
-        {view === "new" && picked && (
+        {/* ── 신청 폼 ── */}
+        {mode !== "home" && picked && (
           <>
             <div className="bg-white rounded-xl border border-blue-200 p-3">
               <div className="flex items-center justify-between gap-2">
@@ -326,7 +371,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                 <div className="mt-2 space-y-1">
                   {picked.requests.map((r) => (
                     <div key={r.id} className="flex items-center gap-1.5 text-xs text-gray-600">
-                      <span className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${statusCls(r.status)}`}>{taxStatusLabel(r.status)}</span>
+                      <span className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${statusCls(r.status)}`}>{taxStatusLabel(r.status, r.type)}</span>
                       <span>{taxTypeLabel(r.type)} {won(r.amount)} · {atLabel(r.requestedAt)} 신청</span>
                     </div>
                   ))}
@@ -336,12 +381,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
 
             <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-3">
               <div>
-                <label className={labelCls}>무엇을 발행하나요?</label>
-                <Segmented value={type} onChange={setType} options={[["cash_receipt", "현금영수증"], ["tax_invoice", "세금계산서"]]} />
-              </div>
-
-              <div>
-                <label className={labelCls}>발행 금액</label>
+                <label className={labelCls}>{type === "payback" ? "페이백 금액" : "발행 금액"}</label>
                 <div className="relative">
                   <input
                     type="text"
@@ -353,7 +393,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                   />
                   <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-gray-500">원</span>
                 </div>
-                {amountChips.length > 0 && (
+                {type !== "payback" && amountChips.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {amountChips.map(([label, n]) => (
                       <button
@@ -369,7 +409,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                 )}
               </div>
 
-              {type === "cash_receipt" ? (
+              {type === "cash_receipt" && (
                 <>
                   <div>
                     <label className={labelCls}>용도</label>
@@ -391,7 +431,9 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                     <input type="text" value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="고객 이름" className={inputCls} />
                   </div>
                 </>
-              ) : (
+              )}
+
+              {type === "tax_invoice" && (
                 <>
                   <div>
                     <label className={labelCls}>사업자등록번호</label>
@@ -439,13 +481,50 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                 </>
               )}
 
+              {type === "payback" && (
+                <>
+                  <div>
+                    <label className={labelCls}>페이백 받을 은행</label>
+                    <input type="text" value={bankName} onChange={(e) => setBankName(e.target.value.slice(0, 30))} placeholder="은행 이름" className={inputCls} />
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {BANKS.map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => setBankName(b)}
+                          className={`px-2 py-1 rounded-full text-[11px] border ${bankName === b ? "bg-blue-50 border-blue-400 text-blue-700 font-semibold" : "bg-white border-gray-300 text-gray-600"}`}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className={labelCls}>계좌번호</label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={accountNumber}
+                      onChange={(e) => setAccountNumber(e.target.value.replace(/[^\d\- ]/g, "").slice(0, 24))}
+                      placeholder="숫자만 적어도 돼요"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>예금주 <span className="font-normal text-gray-400">(받는 분 이름)</span></label>
+                    <input type="text" value={accountHolder} onChange={(e) => setAccountHolder(e.target.value)} className={inputCls} />
+                  </div>
+                </>
+              )}
+
               <div>
                 <label className={labelCls}>본사에 전할 말 <span className="font-normal text-gray-400">(없으면 비워 두세요)</span></label>
                 <textarea
                   value={memo}
                   onChange={(e) => setMemo(e.target.value.slice(0, 300))}
                   rows={2}
-                  placeholder="예) 잔금만 발행 · 12/30까지 필요"
+                  placeholder={type === "payback" ? "예) 어떤 페이백인지 · 언제까지 필요한지" : "예) 잔금만 발행 · 12/30까지 필요"}
                   className={`${inputCls} resize-none`}
                 />
               </div>
@@ -463,35 +542,38 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                 disabled={sending}
                 className="w-full py-3 rounded-xl bg-blue-500 text-white text-[15px] font-bold active:bg-blue-600 disabled:bg-gray-300"
               >
-                {sending ? "신청하는 중…" : `${taxTypeLabel(type)} 발행 신청`}
+                {sending ? "신청하는 중…" : submitLabel(type)}
               </button>
             </div>
           </>
         )}
 
-        {/* ── 신청 내역 ── */}
-        {view === "list" && (
+        {/* ── 신청 내역 (첫 화면 아래) ── */}
+        {mode === "home" && (
           <>
-            <div className="flex gap-1.5">
-              {([["all", `전체 ${counts.all}`], ["requested", `확인 중 ${counts.requested}`], ["issued", `발행 완료 ${counts.issued}`]] as [ListFilter, string][]).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setListFilter(k)}
-                  className={`px-3 py-1.5 rounded-full text-xs border ${listFilter === k ? "bg-blue-500 border-blue-500 text-white font-semibold" : "bg-white border-gray-300 text-gray-600"}`}
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="pt-2 flex items-center justify-between gap-2">
+              <div className="text-sm font-bold text-gray-900 pl-1">신청 내역</div>
+              <div className="flex gap-1.5">
+                {([["all", `전체 ${counts.all}`], ["requested", `확인 중 ${counts.requested}`], ["issued", `완료 ${counts.issued}`]] as [ListFilter, string][]).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setListFilter(k)}
+                    className={`px-2.5 py-1 rounded-full text-xs border ${listFilter === k ? "bg-blue-500 border-blue-500 text-white font-semibold" : "bg-white border-gray-300 text-gray-600"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
             {listLoaded && shown.length === 0 && (
-              <div className="text-center text-sm text-gray-400 py-10">{requests.length === 0 ? "아직 신청한 내역이 없어요" : "해당하는 신청이 없어요"}</div>
+              <div className="text-center text-sm text-gray-400 py-8">{requests.length === 0 ? "아직 신청한 내역이 없어요" : "해당하는 신청이 없어요"}</div>
             )}
-            {!listLoaded && listLoading && <div className="text-center text-sm text-gray-400 py-10">신청 내역을 불러오는 중…</div>}
+            {!listLoaded && listLoading && <div className="text-center text-sm text-gray-400 py-8">신청 내역을 불러오는 중…</div>}
             {shown.map((r) => (
               <div key={r.id} className={`bg-white rounded-xl border p-3 ${r.status === "requested" ? "border-amber-300" : "border-gray-200"} ${r.status === "cancelled" ? "opacity-60" : ""}`}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`px-2 py-0.5 rounded text-xs font-bold ${statusCls(r.status)}`}>{taxStatusLabel(r.status)}</span>
+                  <span className={`px-2 py-0.5 rounded text-xs font-bold ${statusCls(r.status)}`}>{taxStatusLabel(r.status, r.type)}</span>
                   <span className="text-xs text-gray-400">{atLabel(r.requestedAt)} 신청</span>
                 </div>
                 <div className="mt-1.5 flex items-baseline justify-between gap-2">
@@ -499,7 +581,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                   <span className="text-[15px] font-bold text-gray-900">{won(r.amount)}</span>
                 </div>
                 <div className="mt-0.5 text-sm text-gray-700 break-words">
-                  {r.type === "tax_invoice" ? `${r.bizName || ""} · ` : r.customerName ? `${r.customerName} · ` : ""}{taxNumberLabel(r)}
+                  {r.type === "tax_invoice" ? `${r.bizName || ""} · ` : r.type === "cash_receipt" && r.customerName ? `${r.customerName} · ` : ""}{taxNumberLabel(r)}
                 </div>
                 <div className="mt-0.5 text-xs text-gray-500 break-words">
                   {dayLabel(r.scheduleDate)} {r.scheduleTitle}
@@ -510,7 +592,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                 {r.memo && <div className="mt-1.5 text-xs text-gray-700 whitespace-pre-wrap break-words bg-gray-50 rounded-lg p-2">{r.memo}</div>}
                 {r.status === "issued" && (
                   <div className="mt-1.5 text-xs text-emerald-700 bg-emerald-50 rounded-lg p-2">
-                    {atLabel(r.issuedAt || "")} 본사 발행 완료{r.issueNote ? ` — ${r.issueNote}` : ""}
+                    {atLabel(r.issuedAt || "")} 본사 {taxDoneWord(r.type)}{r.issueNote ? ` — ${r.issueNote}` : ""}
                   </div>
                 )}
                 {r.status === "requested" && (scope === "all" || r.requestedBy?.id === user.id) && (

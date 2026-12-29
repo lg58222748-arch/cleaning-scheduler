@@ -1,11 +1,14 @@
-// 세무 신청 (현금영수증·세금계산서 발행 신청) — 화면과 서버가 같이 쓰는 규칙.
+// 세무 신청 (현금영수증 신청 · 세금계산서 발행 · 페이백 신청) — 화면과 서버가 같이 쓰는 규칙.
 //   2026-12-29 대표님: "하단에 세무 탭 — 현금영수증 및 세금계산서 발행 신청 → CRM 이랑 연동해서 관리,
 //   본사에서 발행해서 건네주면 세무조회에 일반 신청완료 / 법인 신청완료로 바뀌게, 누락 없게 통합 관리"
 //   흐름: 팀장·실장이 앱에서 신청(requested) → 본사가 홈택스에서 발행하고 CRM 세무조회에서 '발행 완료'(issued).
 //   발행 자체는 사람이 한다 — 여기는 신청·처리 기록만 한 곳에 남김.
+//   2026-12-29 대표님: "세무 부분에서 현금영수증 신청 / 세금계산서 발행 / 페이백 신청 이렇게 만들어줘봐 일단"
+//   → 메뉴 세 개. 페이백(payback) = 받을 계좌(은행·계좌번호·예금주)와 금액을 적어 본사에 신청, 본사가 보내고 '지급 완료'.
 //   저장: app_settings 표에 신청 1건 = 1줄 (key 'tax_request:<id>', value = 아래 TaxRequest). → lib/taxRequestStore.ts
 
-export type TaxRequestType = "cash_receipt" | "tax_invoice";
+export type TaxRequestType = "cash_receipt" | "tax_invoice" | "payback";
+export const TAX_REQUEST_TYPES: TaxRequestType[] = ["cash_receipt", "tax_invoice", "payback"];
 export type TaxRequestStatus = "requested" | "issued" | "cancelled";
 /** 현금영수증 용도 — 소득공제(개인, 휴대폰 번호) / 지출증빙(사업자, 사업자번호) */
 export type CashReceiptPurpose = "income" | "expense";
@@ -17,7 +20,7 @@ export interface TaxRequest {
   scheduleTitle: string;
   teamName: string; // 배정된 팀 (신청 때 기준)
   type: TaxRequestType;
-  amount: number; // 발행 금액 (원)
+  amount: number; // 발행 금액 · 페이백 금액 (원)
   customerName: string;
   // 현금영수증
   purpose?: CashReceiptPurpose;
@@ -30,6 +33,10 @@ export interface TaxRequest {
   bizAddress?: string;
   bizType?: string; // 업태
   bizItem?: string; // 종목
+  // 페이백 — 돈 받을 계좌
+  bankName?: string; // 은행
+  accountNumber?: string; // 계좌번호 — 숫자와 - 만
+  accountHolder?: string; // 예금주 (받는 분)
   memo: string;
   status: TaxRequestStatus;
   requestedBy: { id: string; name: string; role: string };
@@ -47,7 +54,8 @@ export interface TaxRequest {
 export type TaxRequestInput = Pick<
   TaxRequest,
   | "scheduleId" | "type" | "amount" | "customerName" | "purpose" | "receiptNumber"
-  | "bizNumber" | "bizName" | "ceoName" | "email" | "bizAddress" | "bizType" | "bizItem" | "memo"
+  | "bizNumber" | "bizName" | "ceoName" | "email" | "bizAddress" | "bizType" | "bizItem"
+  | "bankName" | "accountNumber" | "accountHolder" | "memo"
 >;
 
 export const TAX_AMOUNT_MIN = 1_000;
@@ -71,6 +79,12 @@ export function isBizNumber(digits: string): boolean {
   return /^\d{10}$/.test(digits);
 }
 
+/** 계좌번호 — 은행마다 자릿수가 달라 숫자 8~16자리면 받음 */
+export function isAccountNumber(v: string): boolean {
+  const n = digitsOf(v).length;
+  return n >= 8 && n <= 16;
+}
+
 export function isEmail(v: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
 }
@@ -81,13 +95,24 @@ export function checkTaxRequestInput(
 ): { ok: true; value: TaxRequestInput } | { ok: false; error: string } {
   const scheduleId = String(raw.scheduleId ?? "").trim();
   if (!scheduleId) return { ok: false, error: "일정을 먼저 골라 주세요" };
-  const type = raw.type === "tax_invoice" ? "tax_invoice" : raw.type === "cash_receipt" ? "cash_receipt" : null;
-  if (!type) return { ok: false, error: "현금영수증인지 세금계산서인지 골라 주세요" };
+  const type = TAX_REQUEST_TYPES.find((t) => t === raw.type) ?? null;
+  if (!type) return { ok: false, error: "현금영수증 · 세금계산서 · 페이백 중에서 골라 주세요" };
+  const amountWord = type === "payback" ? "페이백 금액" : "발행 금액";
   const amount = parseAmount(raw.amount);
-  if (amount < TAX_AMOUNT_MIN) return { ok: false, error: "발행 금액을 적어 주세요" };
-  if (amount > TAX_AMOUNT_MAX) return { ok: false, error: "발행 금액이 너무 커요 — 다시 확인해 주세요" };
+  if (amount < TAX_AMOUNT_MIN) return { ok: false, error: `${amountWord}을 적어 주세요` };
+  if (amount > TAX_AMOUNT_MAX) return { ok: false, error: `${amountWord}이 너무 커요 — 다시 확인해 주세요` };
   const customerName = textOf(raw.customerName, 60);
   const memo = String(raw.memo ?? "").trim().slice(0, 300);
+
+  if (type === "payback") {
+    const bankName = textOf(raw.bankName, 30);
+    if (!bankName) return { ok: false, error: "페이백 받을 은행을 적어 주세요" };
+    const accountNumber = String(raw.accountNumber ?? "").replace(/[^\d-]/g, "").replace(/-{2,}/g, "-").replace(/^-|-$/g, "").slice(0, 24);
+    if (!isAccountNumber(accountNumber)) return { ok: false, error: "계좌번호를 확인해 주세요 (숫자 8~16자리)" };
+    const accountHolder = textOf(raw.accountHolder, 40);
+    if (!accountHolder) return { ok: false, error: "예금주(받는 분 이름)를 적어 주세요" };
+    return { ok: true, value: { scheduleId, type, amount, customerName: customerName || accountHolder, bankName, accountNumber, accountHolder, memo } };
+  }
 
   if (type === "cash_receipt") {
     const purpose: CashReceiptPurpose = raw.purpose === "expense" ? "expense" : "income";
@@ -119,11 +144,21 @@ export function checkTaxRequestInput(
 }
 
 export function taxTypeLabel(t: TaxRequestType): string {
-  return t === "tax_invoice" ? "세금계산서" : "현금영수증";
+  return t === "tax_invoice" ? "세금계산서" : t === "payback" ? "페이백" : "현금영수증";
 }
 
-export function taxStatusLabel(s: TaxRequestStatus): string {
-  return s === "issued" ? "발행 완료" : s === "cancelled" ? "신청 취소" : "본사 확인 중";
+/** 세무 탭 메뉴 이름 — 대표님이 정한 그대로 */
+export function taxMenuLabel(t: TaxRequestType): string {
+  return t === "tax_invoice" ? "세금계산서 발행" : t === "payback" ? "페이백 신청" : "현금영수증 신청";
+}
+
+/** 본사가 처리를 끝냈을 때 부르는 말 — 현금영수증·세금계산서는 '발행', 페이백은 '지급' */
+export function taxDoneWord(t?: TaxRequestType): string {
+  return t === "payback" ? "지급 완료" : "발행 완료";
+}
+
+export function taxStatusLabel(s: TaxRequestStatus, t?: TaxRequestType): string {
+  return s === "issued" ? taxDoneWord(t) : s === "cancelled" ? "신청 취소" : "본사 확인 중";
 }
 
 export function purposeLabel(p: CashReceiptPurpose | undefined): string {
@@ -142,8 +177,11 @@ export function fmtPhoneNumber(d: string): string {
   return s;
 }
 
-/** 발행에 쓰는 번호 — 현금영수증은 휴대폰/사업자번호, 세금계산서는 사업자번호 (보기 좋게) */
-export function taxNumberLabel(r: Pick<TaxRequest, "type" | "purpose" | "receiptNumber" | "bizNumber">): string {
+/** 발행에 쓰는 번호 — 현금영수증은 휴대폰/사업자번호, 세금계산서는 사업자번호, 페이백은 받을 계좌 (보기 좋게) */
+export function taxNumberLabel(
+  r: Pick<TaxRequest, "type" | "purpose" | "receiptNumber" | "bizNumber" | "bankName" | "accountNumber" | "accountHolder">
+): string {
+  if (r.type === "payback") return `${r.bankName || ""} ${r.accountNumber || ""}${r.accountHolder ? ` · 예금주 ${r.accountHolder}` : ""}`.trim();
   if (r.type === "tax_invoice") return fmtBizNumber(r.bizNumber || "");
   return r.purpose === "expense" ? fmtBizNumber(r.receiptNumber || "") : fmtPhoneNumber(r.receiptNumber || "");
 }
