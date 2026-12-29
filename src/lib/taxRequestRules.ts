@@ -88,6 +88,10 @@ export interface TaxRequest {
   teamName: string; // 배정된 팀 (신청 때 기준)
   registrant?: string; // 그 일정을 예약 넣은 실장 (신청 때 기준) — 실장 본인 것만 보이게 하는 데 씀
   requesterOwns?: boolean; // 신청한 사람 본인의 일정이었는지 — 아니면 신청자에게 일정 내용을 안 보여 줌
+  /** 일정과 어떻게 이어졌는지 — 없음 = 이름·연락처가 다 맞음 / "name" = 연락처는 일정과 다르고 이름이 같은 일정이 하나뿐이라 이음 / "hq" = 본사가 CRM 에서 직접 고름 */
+  matchedBy?: "name" | "hq";
+  linkedAt?: string; // 본사가 CRM 에서 이은 시각 (ISO)
+  linkedBy?: string; // 본사에서 이은 사람
   scheduleHidden?: boolean; // (앱에 내려줄 때만) 본인 일정이 아니라 일정 날짜·제목을 가림
   type: TaxRequestType;
   amount: number; // 발행 금액 · 페이백 금액 (원)

@@ -11,6 +11,10 @@
 //           "file-sign"   { fileName, fileType, size } → { path, signedUrl } (브라우저가 그 주소로 바로 올림)
 //           "file-commit" { file: { path, name, size, type }, by } → { ok, request } (올라간 것을 확인하고 신청에 붙임)
 //           "file-remove" { path, by } → { ok, request }
+//           "relink"      { scheduleId?, by } → { ok: true, request, by } | { ok: false, candidates: [{ id, date, team, title }] }
+//                         '일정 못 찾음' 줄을 일정과 잇기. scheduleId 없으면 다시 찾아봄(연락처 → 이름이 같은 일정이 하나뿐일 때),
+//                         여럿이면 후보를 돌려주고 본사가 골라 scheduleId 로 다시 부름
+//           "unlink"      { by } → { ok, request } — 잘못 이어진 일정 끊기 ('일정 못 찾음'으로 돌아감)
 //   DELETE ?id=<신청 id> body { deletedBy } → { ok } — 본사가 시트에서 신청 삭제 (줄을 'tax_trash:' 로 옮김, 어느 화면에도 안 나옴)
 //   PATCH ?id=…  body { status: "issued" | "requested", issuedBy?, issuedAccount?, issueNote? }
 //         issued = 발행 완료 / requested = 완료 되돌리기. 취소된 신청은 못 바꿈.
@@ -21,6 +25,8 @@ import {
   cleanTaxFile, sortTaxRequests, taxHqFolder, TAX_FILE_MAX_BYTES, TAX_FILE_TYPES, TAX_ISSUED_FILES_MAX, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import { getTaxRequest, listTaxRequests, removeTaxFile, saveTaxRequest, signTaxFileUpload, taxFileUrl, trashTaxRequest } from "@/lib/taxRequestStore";
+import { isScheduleOfName, matchSchedule, SCHEDULE_COLS, schedulesByName, teamOf, type ScheduleRow } from "@/lib/taxRequestMatch";
+import { registrantName } from "@/lib/registrant";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -115,6 +121,66 @@ export async function POST(req: NextRequest) {
     const files = found.issuedFiles ?? [];
     const folder = `${taxHqFolder(found.id)}/`;
     const by = String(body.by ?? "").trim().slice(0, 40) || "CRM";
+
+    if (action === "relink") {
+      const wantId = String(body.scheduleId || "");
+      let sch: ScheduleRow | null = null;
+      let how: "phone" | "name" | "hq" = "hq";
+      if (wantId) {
+        // 본사가 후보에서 고른 일정
+        const { data, error } = await supabase.from("schedules").select(SCHEDULE_COLS).eq("id", wantId).maybeSingle();
+        if (error) throw new Error(error.message);
+        sch = data as ScheduleRow | null;
+        if (!sch || sch.status === "deleted") return Response.json({ error: "not_found", message: "그 일정을 찾지 못했어요 — 다시 찾아 주세요" }, { status: 404 });
+      } else {
+        const phone = String(found.customerPhone || "").replace(/\D/g, "");
+        sch = phone.length >= 9 ? await matchSchedule(found.customerName || "", phone) : null;
+        if (sch) how = "phone";
+        else {
+          // 신청한 날을 기준으로 앞 1년 ~ 뒤 석 달 (청소 한참 뒤에 세금계산서를 달라는 경우가 있음)
+          const around = new Date((Date.parse(found.requestedAt) || Date.now()) + 9 * 3600_000).toISOString().slice(0, 10);
+          const loose = await schedulesByName(found.customerName || "", { around, back: 365, ahead: 90, loose: true });
+          const exact = loose.filter((c) => isScheduleOfName(c, found.customerName || ""));
+          if (exact.length !== 1) {
+            // 하나로 못 정함 — 후보(성함이 같은 일정 + 제목에 그 이름이 든 일정)를 돌려주고 본사가 고름
+            return Response.json({
+              ok: false,
+              candidates: loose.slice(0, 8).map((c) => ({ id: String(c.id), date: c.date, team: teamOf(c), title: String(c.title || "").slice(0, 80) })),
+            });
+          }
+          sch = exact[0];
+          how = "name";
+        }
+      }
+      const team = teamOf(sch);
+      const registrant = registrantName(sch.title || "", sch.note || "");
+      const who = found.requestedBy?.name || "";
+      const request: TaxRequest = {
+        ...found,
+        scheduleId: String(sch.id),
+        scheduleDate: sch.date,
+        scheduleTitle: String(sch.title || "").slice(0, 120),
+        teamName: team,
+        registrant,
+        // 신청자 본인 일정이 아니면 신청자 앱에는 '일정과 연결됨'만 보이고 일정 내용은 가려짐
+        requesterOwns: !!who && (team === who || registrant === who),
+        matchedBy: how === "phone" ? undefined : how,
+        linkedAt: new Date().toISOString(),
+        linkedBy: by,
+      };
+      await saveTaxRequest(request, by);
+      return Response.json({ ok: true, request, by: how });
+    }
+
+    if (action === "unlink") {
+      if (!found.scheduleId) return Response.json({ ok: true, request: found });
+      const request: TaxRequest = {
+        ...found, scheduleId: "", scheduleDate: "", scheduleTitle: "", teamName: "", registrant: "",
+        requesterOwns: undefined, matchedBy: undefined, linkedAt: undefined, linkedBy: undefined,
+      };
+      await saveTaxRequest(request, by);
+      return Response.json({ ok: true, request });
+    }
 
     if (action === "file-sign" || action === "file-commit") {
       if (found.status === "cancelled") return Response.json({ error: "cancelled", message: "신청자가 취소한 신청이에요" }, { status: 409 });

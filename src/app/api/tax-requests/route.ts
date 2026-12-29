@@ -28,7 +28,7 @@ import {
   ensureTaxShares, getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, saveTaxShare, signTaxFileUpload, taxFileUrl, taxShareToken,
 } from "@/lib/taxRequestStore";
 
-import { isInternal, kstToday, matchSchedule, orValue, SCHEDULE_COLS, teamOf, type ScheduleRow } from "@/lib/taxRequestMatch";
+import { isInternal, kstToday, matchSchedule, orValue, SCHEDULE_COLS, schedulesByName, teamOf, type ScheduleRow } from "@/lib/taxRequestMatch";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -225,6 +225,7 @@ export async function POST(req: NextRequest) {
       const input = checked.value;
       let s: ScheduleRow | null;
       let owns = true; // 신청자 본인 일정인지 (관리자는 항상 true)
+      let byName = false; // 연락처는 일정과 다르고 이름이 같은 일정이 하나뿐이라 이음
       if (input.scheduleId) {
         // 조회해서 고른 일정 — 그 일정이 맞는지·내 일정인지 다시 확인
         const { data: sched, error } = await supabase.from("schedules").select(SCHEDULE_COLS).eq("id", input.scheduleId).maybeSingle();
@@ -239,6 +240,15 @@ export async function POST(req: NextRequest) {
         // 세무조회 누락을 막으려고 전체에서 찾되, 본인 일정이 아니면 신청자에게 일정 내용은 안 내려줌 (forViewer)
         s = await matchSchedule(input.customerName, input.customerPhone || "");
         if (s && !all) owns = isMine(s, user, await linkedMemberIds(user));
+        if (!s) {
+          // 연락처가 일정에 적힌 번호와 다른 경우(사업자 쪽 번호·가족 번호로 신청) — 이름이 같은 일정이 딱 하나면 그 일정으로.
+          // 팀장·실장은 본인 일정 안에서만 찾음 (남의 일정에 그 이름이 있는지 알아낼 수 없게). 여럿이거나 없으면 본사가 CRM 에서 이음.
+          try {
+            const memberIds = all ? [] : await linkedMemberIds(user);
+            const cands = (await schedulesByName(input.customerName)).filter((c) => all || isMine(c, user, memberIds));
+            if (cands.length === 1) { s = cands[0]; byName = true; }
+          } catch { /* 이름으로 찾다 오류가 나도 신청은 받음 */ }
+        }
       }
       const scheduleId = s ? String(s.id) : "";
       const now = new Date().toISOString();
@@ -265,6 +275,9 @@ export async function POST(req: NextRequest) {
         teamName: s ? teamOf(s) : "",
         registrant: s ? registrantName(s.title || "", s.note || "") : "",
         requesterOwns: s ? owns : undefined,
+        matchedBy: s && byName ? "name" : undefined,
+        linkedAt: undefined, // 다시 신청하면 앞서 본사가 이어 둔 기록은 지움 (새로 찾은 결과가 기준)
+        linkedBy: undefined,
         status: "requested",
         requestedBy: { id: user.id, name: user.name, role: user.role },
         requestedAt: now,
