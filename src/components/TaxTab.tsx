@@ -175,6 +175,8 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [depositAmt, setDepositAmt] = useState("");
   const [balanceAmt, setBalanceAmt] = useState("");
   const [extraAmt, setExtraAmt] = useState("");
+  const [vatAmt, setVatAmt] = useState(""); // 부가세 (견적에 이미 들어 있으면 0)
+  const autoAmount = useRef(""); // 위 네 칸으로 자동으로 채운 '합계' 값 — 직접 고친 합계와 구분하려고
   const [purpose, setPurpose] = useState<CashReceiptPurpose>("income");
   // 현금영수증 — 홈택스 '거래정보 등록' 칸
   const [openedAt, setOpenedAt] = useState(""); // 폼을 연 시각 (거래일자 칸에 보여 줌)
@@ -336,7 +338,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
 
   const resetForm = () => {
     dropCert(cert); setCert(null);
-    setCustomerName(""); setCustomerPhone(""); setAmount(""); setDepositAmt(""); setBalanceAmt(""); setExtraAmt("");
+    setCustomerName(""); setCustomerPhone(""); setAmount(""); setDepositAmt(""); setBalanceAmt(""); setExtraAmt(""); setVatAmt(""); autoAmount.current = "";
     setPurpose("income"); setSelfIssue(false); setTaxFree(false); setReceiptNumber(""); setNumTouched(false);
     setWriteDate(""); setDateTouched(false); setItemName(""); setChargeType("receipt"); setSubBizNumber("");
     setBizNumber(""); setBizName(""); setCeoName(""); setEmailId(""); setEmailHost(""); setBizAddress(""); setBizType(""); setBizItem("");
@@ -371,7 +373,20 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     if (t.includes("@")) { const [a, b] = t.split("@"); setEmailId(a); if (b) setEmailHost(b.slice(0, 60)); } else setEmailId(t);
   };
   const split = taxSplit(parseAmount(amount), mode === "cash_receipt" && taxFree);
-  const quoteTotal = parseAmount(depositAmt) + parseAmount(balanceAmt) + parseAmount(extraAmt); // 견적금액 총합
+  const quoteTotal = parseAmount(depositAmt) + parseAmount(balanceAmt) + parseAmount(extraAmt) + parseAmount(vatAmt); // 견적금액 총합 (부가세까지)
+  // 예약금·잔금·추가금·부가세를 적으면 아래 '합계'(발행 금액)가 그 합으로 자동으로 채워짐 — 합계는 그 뒤에 직접 고칠 수 있음
+  //   (2026-12-29 대표님 "부가세도 기입하게 해주고 (부가세 포함일경우 0원) … 입력하면 합계 자동 계산되게끔").
+  //   네 칸을 다 지우면, 합계가 자동으로 채운 값 그대로일 때만 같이 비움 (직접 적은 합계는 안 건드림).
+  const typeQuote = (set: (v: string) => void, which: 0 | 1 | 2 | 3) => (raw: string) => {
+    const v = withCommas(raw);
+    set(v);
+    const parts = [depositAmt, balanceAmt, extraAmt, vatAmt];
+    parts[which] = v;
+    const sum = parts.reduce((a, x) => a + parseAmount(x), 0);
+    const next = sum > 0 ? withCommas(String(sum)) : "";
+    if (sum > 0 || amount === autoAmount.current) setAmount(next);
+    autoAmount.current = next;
+  };
 
   // 같은 연락처·같은 종류로 본사 확인 중인 내 신청 — 다시 넣으면 그 신청이 바뀜 (서버 규칙과 같은 안내)
   const openSame = phoneDigits.length >= 9
@@ -388,7 +403,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       receiptNumber: receiptValue, selfIssue, taxFree,
       bizNumber, subBizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem,
       writeDate: writeDateValue, itemName, chargeType,
-      depositAmount: depositAmt, balanceAmount: balanceAmt, extraAmount: extraAmt,
+      depositAmount: depositAmt, balanceAmount: balanceAmt, extraAmount: extraAmt, vatAmount: vatAmt,
       bizCert: type === "tax_invoice" ? cert ?? undefined : undefined,
       bankName, accountNumber, accountHolder, memo,
     };
@@ -484,10 +499,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       className={ht ? `${HT_INPUT} text-right font-semibold` : `${inputCls} pr-9 text-right font-semibold`}
     />
   );
-  // 예약금·잔금·추가금 칸 (세금계산서 고객 정보 아래)
-  const moneyRow = (value: string, set: (v: string) => void) => (
+  // 예약금·잔금·추가금·부가세 칸 (세금계산서 고객 정보 아래) — 적는 대로 견적금액 총합과 아래 '합계'가 따라감
+  const moneyRow = (value: string, onType: (raw: string) => void) => (
     <div className="flex items-center gap-1.5">
-      <input type="text" inputMode="numeric" value={value} onChange={(e) => set(withCommas(e.target.value))} placeholder="0" className={`${HT_INPUT} text-right`} />
+      <input type="text" inputMode="numeric" value={value} onChange={(e) => onType(e.target.value)} placeholder="0" className={`${HT_INPUT} text-right`} />
       <span className="shrink-0 text-[13px] text-gray-600">원</span>
     </div>
   );
@@ -664,15 +679,19 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
               <HtRow label="고객 이름" required>{nameInput}</HtRow>
               <HtRow label="고객 연락처" required>{phoneInput}</HtRow>
               {/* 2026-12-29 대표님: "이름 연락처 밑에 예약금 잔금 추가금 이렇게 3개 기록하고 바로 밑에 견적금액 총합 얼만지 계산되게끔" */}
-              <HtRow label="예약금">{moneyRow(depositAmt, setDepositAmt)}</HtRow>
-              <HtRow label="잔금">{moneyRow(balanceAmt, setBalanceAmt)}</HtRow>
-              <HtRow label="추가금">{moneyRow(extraAmt, setExtraAmt)}</HtRow>
+              <HtRow label="예약금">{moneyRow(depositAmt, typeQuote(setDepositAmt, 0))}</HtRow>
+              <HtRow label="잔금">{moneyRow(balanceAmt, typeQuote(setBalanceAmt, 1))}</HtRow>
+              <HtRow label="추가금">{moneyRow(extraAmt, typeQuote(setExtraAmt, 2))}</HtRow>
+              <HtRow label="부가세">
+                {moneyRow(vatAmt, typeQuote(setVatAmt, 3))}
+                <div data-vat-hint className="text-[11px] text-gray-500 text-right leading-snug">부가세 포함일 경우 0원</div>
+              </HtRow>
               <HtRow label="견적금액 총합">
                 <div className="flex items-baseline justify-end gap-1.5 px-1">
                   <b data-quote-total className="text-[17px] text-gray-900">{num(quoteTotal)}</b>
                   <span className="text-[13px] text-gray-600">원</span>
                 </div>
-                <div className="text-[11px] text-gray-400 text-right leading-snug">예약금 + 잔금 + 추가금 (자동 계산)</div>
+                <div className="text-[11px] text-gray-400 text-right leading-snug break-keep">예약금 + 잔금 + 추가금 + 부가세 (자동 계산) · 아래 &apos;합계&apos;에 그대로 들어가요</div>
               </HtRow>
               {/* 2026-12-29 대표님 "2번 이미지 부분을 고객이름 연락처랑 붙여봐" → 작성일자·비고·합계금액을 같은 표에 이어 붙임.
                   폼 순서: 고객 정보·금액·작성일자·비고·합계금액 → 품목 → 청구/영수 → 공급자 → 공급받는자 */}
@@ -701,7 +720,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
             </HtTable>
 
             <div className="text-[11px] text-gray-500 leading-snug break-keep">
-              ※ 아래 &apos;품목&apos;의 &apos;월 · 일&apos;은 위 &apos;작성일자&apos;가 자동 반영됩니다. &apos;합계&apos;를 적으면 공급가액과 세액이 자동으로 계산됩니다.
+              ※ 아래 &apos;품목&apos;의 &apos;월 · 일&apos;은 위 &apos;작성일자&apos;가 자동 반영됩니다. &apos;합계&apos;는 위 견적금액 총합이 자동으로 들어가고(직접 고칠 수 있어요), 공급가액과 세액은 자동으로 계산됩니다.
             </div>
             <HtTable>
               <HtCols cols="46px 46px 1fr" head>{["월", "일", "품목"]}</HtCols>
