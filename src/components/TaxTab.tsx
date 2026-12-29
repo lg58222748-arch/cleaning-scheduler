@@ -8,13 +8,17 @@
 //   같은 날 대표님: "여기에 고객 이름이랑 연락처 검색하면 조회할 수 있게끔 … 관리자 빼고는 본인들 것만 조회되게끔"
 //   → 이름·연락처 칸에 적으면 바로 아래에 일정이 조회됨. 누르면 이름·연락처가 채워지고 그 일정에 붙음(안 눌러도 서버가 찾아 붙임).
 //   조회·신청 내역은 관리자(대표·관리자·일정관리자)만 전부, 팀장·실장은 본인 것만 (서버 /api/tax-requests 가 로그인 확인 뒤 거름).
+//   같은 날 대표님: "세금계산서 발행란에 사업자등록증 첨부할 수도 있게끔" → 세금계산서 폼 맨 위에 사업자등록증 첨부(선택, 사진·PDF 한 개).
+//   고르면 바로 올라가고(사진은 줄여서), 신청할 때 그 파일이 신청에 붙음. 신청 내역에서 다시 볼 수 있음.
 //   규칙은 lib/taxRequestRules.ts.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@/types";
 import { showAlert, showConfirm } from "@/lib/dialog";
+import { shrinkImage } from "@/lib/shrinkImage";
 import {
   checkTaxRequestInput, findOpenRequest, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
+  fmtFileSize, TAX_FILE_MAX_BYTES, type TaxFile,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType,
 } from "@/lib/taxRequestRules";
 
@@ -185,7 +189,45 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
     return out;
   }, [picked]);
 
+  // 세금계산서 — 사업자등록증 첨부 (선택). 고르면 바로 올리고, 신청할 때 신청에 붙임
+  const [cert, setCert] = useState<TaxFile | null>(null);
+  const [certBusy, setCertBusy] = useState(false);
+  const certInput = useRef<HTMLInputElement>(null);
+  const [certView, setCertView] = useState<{ url: string; name: string } | null>(null); // 신청 내역에서 사진 크게 보기
+  // 신청에 안 붙은 채 버려지는 파일은 지움 (서버가 본인 파일·안 붙은 파일인지 다시 확인)
+  const dropCert = (c: TaxFile | null) => { if (c) void call({ action: "file-remove", path: c.path }); };
+  const pickCert = async (file: File) => {
+    if (certBusy) return;
+    setCertBusy(true);
+    setFormErr(null);
+    try {
+      const { blob, name, type: fileType } = await shrinkImage(file);
+      if (blob.size > TAX_FILE_MAX_BYTES) { setFormErr("파일은 10MB 까지만 올릴 수 있어요"); return; }
+      const sign = await call<{ path: string; signedUrl: string }>({ action: "file-sign", fileName: name, fileType, size: blob.size });
+      if (!sign.ok) { setFormErr(sign.error); return; }
+      // 저장 공간으로 바로 올림 (서버를 안 거쳐서 큰 사진도 됨 — 일정 첨부와 같은 방식)
+      const put = await fetch(sign.data.signedUrl, { method: "PUT", headers: { "Content-Type": fileType || "application/octet-stream" }, body: blob });
+      if (!put.ok) { setFormErr(`사업자등록증을 올리지 못했어요 (${put.status}). 다시 해 주세요.`); return; }
+      dropCert(cert); // 다른 파일로 바꾼 경우 먼저 올린 것은 지움
+      setCert({ path: sign.data.path, name, size: blob.size, type: fileType });
+    } catch {
+      setFormErr("사업자등록증을 올리지 못했어요. 인터넷 연결을 확인해 주세요.");
+    } finally {
+      setCertBusy(false);
+      if (certInput.current) certInput.current.value = "";
+    }
+  };
+  const removeCert = () => { dropCert(cert); setCert(null); };
+  const openCert = async (r: TaxRequest) => {
+    const res = await call<{ url: string; name: string; type: string }>({ action: "file-url", id: r.id });
+    if (!res.ok) { await showAlert(res.error); return; }
+    // 사진은 앱 안에서 크게, PDF 등은 새 창 (일정 첨부와 같은 방식)
+    if (/^image\/(jpeg|png|webp|gif)$/i.test(res.data.type)) setCertView({ url: res.data.url, name: res.data.name });
+    else if (!window.open(res.data.url, "_blank")) window.location.href = res.data.url;
+  };
+
   const resetForm = () => {
+    dropCert(cert); setCert(null);
     setPicked(null); setSugs([]); setSugState("idle");
     setCustomerName(""); setCustomerPhone(""); setAmount("");
     setPurpose("income"); setSamePhone(true); setReceiptNumber("");
@@ -211,11 +253,13 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
 
   const submit = async () => {
     if (sending) return;
+    if (certBusy) { setFormErr("사업자등록증을 올리는 중이에요 — 잠시만 기다려 주세요"); return; }
     const raw = {
       scheduleId: picked?.id ?? "", // 조회해서 고른 일정 (없으면 서버가 이름·연락처로 찾음)
       type, customerName, customerPhone, amount, purpose,
       receiptNumber: purpose === "income" && samePhone ? customerPhone : receiptNumber,
       bizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem,
+      bizCert: type === "tax_invoice" ? cert ?? undefined : undefined,
       bankName, accountNumber, accountHolder, memo,
     };
     const checked = checkTaxRequestInput(raw);
@@ -229,7 +273,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
         ? `${purposeLabel(v.purpose)} · ${taxNumberLabel(v)}\n`
         : v.type === "payback"
           ? `${taxNumberLabel(v)}\n`
-          : `${v.bizName} · ${fmtBizNumber(v.bizNumber || "")}\n`) +
+          : `${v.bizName} · ${fmtBizNumber(v.bizNumber || "")}\n${v.bizCert ? "사업자등록증 첨부\n" : ""}`) +
       (openSame ? "\n앞서 넣은 같은 신청이 이 내용으로 바뀌어요.\n" : "") +
       "\n본사에 신청할까요?";
     if (!(await showConfirm(summary))) return;
@@ -237,6 +281,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
     const r = await call<{ request: TaxRequest; replaced: boolean; matched: boolean }>({ action: "create", ...v });
     setSending(false);
     if (!r.ok) { setFormErr(r.error); return; }
+    setCert(null); // 신청에 붙었으니 폼에서만 비움 (파일은 그대로)
     const done = v.type === "payback" ? "본사에서 보내면 신청 내역이\n지급 완료로 바뀌어요." : "본사에서 발행하면 신청 내역이\n발행 완료로 바뀌어요.";
     await showAlert(
       r.data.matched
@@ -461,6 +506,38 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
               {type === "tax_invoice" && (
                 <>
                   <div>
+                    <label className={labelCls}>사업자등록증 <span className="font-normal text-gray-400">(있으면 첨부)</span></label>
+                    <input
+                      ref={certInput}
+                      type="file"
+                      accept="image/*,application/pdf"
+                      className="hidden"
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) pickCert(f); }}
+                    />
+                    {cert ? (
+                      <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2">
+                        <span className="min-w-0 flex-1 truncate text-sm text-gray-800">{cert.name}</span>
+                        <span className="shrink-0 text-xs text-gray-500">{fmtFileSize(cert.size)}</span>
+                        <button type="button" onClick={() => certInput.current?.click()} disabled={certBusy} className="shrink-0 text-xs text-blue-600 px-1">{certBusy ? "올리는 중…" : "바꾸기"}</button>
+                        <button type="button" onClick={removeCert} disabled={certBusy} className="shrink-0 text-xs text-red-500 px-1">지우기</button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => certInput.current?.click()}
+                        disabled={certBusy}
+                        className="w-full py-2.5 rounded-lg border border-dashed border-gray-400 bg-white text-sm font-semibold text-gray-700 active:bg-gray-50 disabled:text-gray-400"
+                      >
+                        {certBusy ? "올리는 중…" : "+ 사업자등록증 사진 · 파일 첨부"}
+                      </button>
+                    )}
+                    <div className="mt-1 text-[11px] text-gray-400 leading-relaxed break-keep">
+                      {!cert && openSame?.bizCert
+                        ? "앞서 신청할 때 첨부한 사업자등록증이 있어요 — 새로 첨부하지 않으면 그대로 써요."
+                        : "사진을 찍거나 받아 둔 사진 · PDF 를 올려요 (한 개). 첨부해도 아래 내용은 적어 주세요."}
+                    </div>
+                  </div>
+                  <div>
                     <label className={labelCls}>사업자등록번호</label>
                     <input
                       type="tel"
@@ -565,7 +642,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
               <button
                 type="button"
                 onClick={submit}
-                disabled={sending}
+                disabled={sending || certBusy}
                 className="w-full py-3 rounded-xl bg-blue-500 text-white text-[15px] font-bold active:bg-blue-600 disabled:bg-gray-300"
               >
                 {sending ? "신청하는 중…" : submitLabel(type)}
@@ -612,6 +689,11 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                 <div className="mt-0.5 text-xs text-gray-600 break-words">
                   고객 {r.customerName}{r.customerPhone ? ` · ${fmtPhoneNumber(r.customerPhone)}` : ""}
                 </div>
+                {r.type === "tax_invoice" && r.bizCert && (
+                  <button type="button" onClick={() => openCert(r)} className="mt-1 inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 active:bg-blue-100">
+                    사업자등록증 보기
+                  </button>
+                )}
                 {r.scheduleId ? (
                   <div className="mt-0.5 text-xs text-gray-500 break-words">{r.scheduleHidden ? "청소 일정과 연결됨" : `${dayLabel(r.scheduleDate)} ${r.scheduleTitle}`}</div>
                 ) : (
@@ -636,6 +718,27 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
           </>
         )}
       </div>
+
+      {/* 사업자등록증 사진 크게 보기 (일정 첨부 보기와 같은 모양) */}
+      {certView && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/90 flex flex-col"
+          style={{ paddingTop: "var(--safe-top)", paddingBottom: "var(--safe-bottom)" }}
+          onClick={() => setCertView(null)}
+        >
+          <div className="flex items-center justify-between px-4 py-3 shrink-0" onClick={(e) => e.stopPropagation()}>
+            <span className="text-white text-sm font-medium truncate pr-3">{certView.name}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button type="button" onClick={() => window.open(certView.url, "_blank")} className="text-[11px] px-2.5 py-1.5 rounded-lg bg-white/15 text-white font-bold active:bg-white/25">원본 보기</button>
+              <button type="button" onClick={() => setCertView(null)} className="w-9 h-9 rounded-full bg-white/15 text-white text-lg leading-none active:bg-white/25" aria-label="닫기">×</button>
+            </div>
+          </div>
+          <div className="flex-1 min-h-0 flex items-center justify-center p-2">
+            {/* eslint-disable-next-line @next/next/no-img-element -- 잠깐 쓰는 서명 주소라 최적화 대상이 아님 */}
+            <img src={certView.url} alt={certView.name} className="max-w-full max-h-full object-contain" onClick={(e) => e.stopPropagation()} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

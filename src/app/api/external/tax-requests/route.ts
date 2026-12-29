@@ -5,13 +5,14 @@
 //         → { requests: [{ ...신청, schedule: { date, title, note, depositAccount, status, team } | null }] }
 //           schedule 은 CRM 이 법인/일반을 판정하는 데 씀 (입금계좌 기록 → 없으면 예약 넣은 실장 기준).
 //   GET   ?count=1 → { counts: { cash_receipt, tax_invoice, payback } } — 처리 전 신청 수만 (CRM 메뉴 옆 숫자용, 가벼움)
+//   GET   ?cert=<신청 id> → { url, name, type } — 세금계산서 신청에 붙은 사업자등록증 보는 주소 (10분짜리)
 //   PATCH ?id=…  body { status: "issued" | "requested", issuedBy?, issuedAccount?, issueNote? }
 //         issued = 발행 완료 / requested = 완료 되돌리기. 취소된 신청은 못 바꿈.
 //   신청 기록은 한 곳(app_settings 'tax_request:*')에만 있음 — CRM 은 여기로 읽고 씀.
 import { NextRequest } from "next/server";
 import { supabase } from "@/lib/supabase";
 import { sortTaxRequests, type TaxRequest } from "@/lib/taxRequestRules";
-import { getTaxRequest, listTaxRequests, saveTaxRequest } from "@/lib/taxRequestStore";
+import { getTaxRequest, listTaxRequests, saveTaxRequest, taxFileUrl } from "@/lib/taxRequestStore";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -64,6 +65,13 @@ export async function GET(req: NextRequest) {
   const status = params.get("status");
   const wanted = status === "requested" || status === "issued" || status === "cancelled" ? status : undefined;
   try {
+    const certId = params.get("cert");
+    if (certId) {
+      const found = await getTaxRequest(certId);
+      const url = found?.bizCert ? await taxFileUrl(found.bizCert.path) : null;
+      if (!found?.bizCert || !url) return Response.json({ error: "not_found", message: "첨부한 사업자등록증이 없어요" }, { status: 404 });
+      return Response.json({ url, name: found.bizCert.name, type: found.bizCert.type });
+    }
     if (params.get("count") === "1") {
       const counts: Record<string, number> = { cash_receipt: 0, tax_invoice: 0, payback: 0 };
       for (const r of await listTaxRequests({ status: "requested" })) counts[r.type] = (counts[r.type] ?? 0) + 1;

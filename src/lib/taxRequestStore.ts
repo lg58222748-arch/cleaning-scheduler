@@ -1,6 +1,7 @@
 // 세무 신청 저장 — app_settings 표에 신청 1건 = 1줄 (key 'tax_request:<id>', value = TaxRequest).
 //   표를 새로 만들지 않고 이미 있는 key/value 표를 씀 (지도 설정은 key 'map' 한 줄만 읽어서 서로 안 섞임).
 //   규칙·자료형은 lib/taxRequestRules.ts. 서버(API)에서만 부름.
+//   첨부 파일(세금계산서 — 사업자등록증)은 비공개 저장 공간 'tax-request-files' (없으면 첫 올리기 때 만듦). 볼 때는 잠깐 쓰는 서명 주소.
 import { supabase } from "@/lib/supabase";
 import type { TaxRequest } from "@/lib/taxRequestRules";
 
@@ -57,4 +58,37 @@ export async function saveTaxRequest(req: TaxRequest, by: string): Promise<void>
     .from("app_settings")
     .upsert({ key: `${PREFIX}${req.id}`, value: req, updated_at: new Date().toISOString(), updated_by: by }, { onConflict: "key" });
   if (error) throw new Error(error.message);
+}
+
+// ── 첨부 파일 (세금계산서 — 사업자등록증) ──
+const FILE_BUCKET = "tax-request-files";
+const FILE_BUCKET_MAX = 10 * 1024 * 1024;
+let fileBucketReady = false;
+
+async function ensureFileBucket(): Promise<void> {
+  if (fileBucketReady) return;
+  const got = await supabase.storage.getBucket(FILE_BUCKET);
+  if (!got.data) {
+    const made = await supabase.storage.createBucket(FILE_BUCKET, { public: false, fileSizeLimit: FILE_BUCKET_MAX });
+    if (made.error && !/already exists/i.test(made.error.message)) throw new Error(`저장 공간 준비 실패: ${made.error.message}`);
+  }
+  fileBucketReady = true;
+}
+
+/** 브라우저가 파일을 바로 올릴 주소 (서버를 안 거쳐서 큰 사진도 됨) */
+export async function signTaxFileUpload(path: string): Promise<string> {
+  await ensureFileBucket();
+  const { data, error } = await supabase.storage.from(FILE_BUCKET).createSignedUploadUrl(path);
+  if (error || !data?.signedUrl) throw new Error(error?.message || "올릴 준비를 하지 못했어요");
+  return data.signedUrl;
+}
+
+/** 볼 수 있는 주소 (기본 10분) — 파일이 없으면 null. 올라갔는지 확인하는 데도 씀 */
+export async function taxFileUrl(path: string, seconds = 600): Promise<string | null> {
+  const { data, error } = await supabase.storage.from(FILE_BUCKET).createSignedUrl(path, seconds);
+  return error || !data?.signedUrl ? null : data.signedUrl;
+}
+
+export async function removeTaxFile(path: string): Promise<void> {
+  await supabase.storage.from(FILE_BUCKET).remove([path]);
 }

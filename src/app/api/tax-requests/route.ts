@@ -7,6 +7,9 @@
 //     "create" → 신청 저장. 조회해서 고른 일정이 있으면 그 일정에(본인 일정인지 다시 확인), 없으면 적은 이름·연락처가 같은 일정을
 //                서버가 찾아 붙임 (못 찾으면 일정 없이 저장). 같은 일정(못 찾았으면 같은 연락처)·같은 종류로 처리 전 신청이 있으면 그 신청을 고침
 //     "cancel" → 처리 전 신청 취소 { id }
+//     "file-sign"   → { fileName, fileType, size } 세금계산서에 붙일 사업자등록증을 올릴 주소 (본인 폴더 'u-<id>/…')
+//     "file-remove" → { path } 신청 전에 지운 첨부 (본인이 올렸고 어느 신청에도 안 붙은 파일만)
+//     "file-url"    → { id } 그 신청의 사업자등록증 보는 주소 (볼 수 있는 신청만, 10분)
 //   로그인 확인을 서버에서 다시 함 (/api/reviews 와 같은 방식).
 //   2026-12-29 대표님: "관리자 빼고는 본인들 것만 조회되게끔" — 관리자 = 대표·관리자·일정관리자(앱의 isAdmin 과 같음).
 //     자동 연결(create)은 세무조회 누락을 막으려고 전체 일정에서 찾되, 본인 일정이 아니면 신청자에게 일정 날짜·제목을 내려주지 않음.
@@ -17,10 +20,11 @@ import { supabase } from "@/lib/supabase";
 import { registrantName } from "@/lib/registrant";
 import type { User } from "@/types";
 import {
-  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, scheduleHasName, sortTaxRequests, type TaxRequest,
+  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, scheduleHasName, sortTaxRequests,
+  taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
-  getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, saveTaxRequest,
+  getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, signTaxFileUpload, taxFileUrl,
 } from "@/lib/taxRequestStore";
 
 export const dynamic = "force-dynamic";
@@ -188,6 +192,34 @@ export async function POST(req: NextRequest) {
       return Response.json({ scope: all ? "all" : "mine", schedules: await lookup(user, String(body.name || ""), String(body.phone || "")) });
     }
 
+    // ── 첨부 (세금계산서 — 사업자등록증) ──
+    if (action === "file-sign") {
+      const fileType = String(body.fileType || "");
+      if ((Number(body.size) || 0) > TAX_FILE_MAX_BYTES) return Response.json({ error: "파일은 10MB 까지만 올릴 수 있어요" }, { status: 400 });
+      if (fileType && !TAX_FILE_TYPES.includes(fileType)) return Response.json({ error: "사진(jpg·png·heic·webp)이나 PDF 만 올릴 수 있어요" }, { status: 400 });
+      const ext = /\.([A-Za-z0-9]{1,8})$/.exec(String(body.fileName || ""))?.[1].toLowerCase() ?? "bin";
+      const path = `${taxFileFolder(user.id)}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      return Response.json({ path, signedUrl: await signTaxFileUpload(path) });
+    }
+
+    if (action === "file-remove") {
+      const path = String(body.path || "");
+      if (!TAX_FILE_PATH_RE.test(path) || !path.startsWith(`${taxFileFolder(user.id)}/`)) return Response.json({ error: "지울 수 없는 파일이에요" }, { status: 400 });
+      // 이미 신청에 붙은 파일은 안 지움 (신청한 뒤 폼을 다시 열 때 지워지는 일 없게)
+      const used = (await listTaxRequests()).some((r) => r.bizCert?.path === path);
+      if (!used) await removeTaxFile(path);
+      return Response.json({ ok: true, removed: !used });
+    }
+
+    if (action === "file-url") {
+      const found = await getTaxRequest(String(body.id || ""));
+      if (!found?.bizCert) return Response.json({ error: "첨부한 파일이 없어요" }, { status: 404 });
+      if (!all && found.requestedBy?.id !== user.id && !ownsSchedule(found, user)) return Response.json({ error: "볼 수 없는 신청이에요" }, { status: 403 });
+      const url = await taxFileUrl(found.bizCert.path);
+      if (!url) return Response.json({ error: "파일을 찾지 못했어요" }, { status: 404 });
+      return Response.json({ url, name: found.bizCert.name, type: found.bizCert.type });
+    }
+
     if (action === "create") {
       const checked = checkTaxRequestInput(body);
       if (!checked.ok) return Response.json({ error: checked.error }, { status: 400 });
@@ -214,8 +246,18 @@ export async function POST(req: NextRequest) {
       const existing = scheduleId
         ? findOpenRequest(await listTaxRequestsBySchedules([scheduleId]), scheduleId, input.type)
         : findOpenUnlinked(await listTaxRequests({ status: "requested" }), input.customerPhone || "", input.type);
+      // 사업자등록증 첨부 — 본인이 올린 파일인지·실제로 올라갔는지 확인. 다시 신청하면서 새로 안 붙였으면 앞서 붙인 것을 그대로 둠
+      let bizCert = input.type === "tax_invoice" ? input.bizCert : undefined;
+      if (bizCert && bizCert.path !== existing?.bizCert?.path) {
+        if (!bizCert.path.startsWith(`${taxFileFolder(user.id)}/`) || !(await taxFileUrl(bizCert.path, 60))) {
+          return Response.json({ error: "첨부한 사업자등록증을 찾지 못했어요 — 다시 첨부해 주세요" }, { status: 400 });
+        }
+      } else if (!bizCert && input.type === "tax_invoice") {
+        bizCert = existing?.bizCert;
+      }
       const request: TaxRequest = {
         ...input,
+        bizCert,
         scheduleId,
         id: existing?.id ?? newTaxRequestId(),
         scheduleDate: s ? s.date : "",
@@ -228,6 +270,8 @@ export async function POST(req: NextRequest) {
         requestedAt: now,
       };
       await saveTaxRequest(request, user.name || user.id);
+      // 새 파일로 바꿨으면 앞서 붙였던 파일은 지움 (실패해도 신청은 그대로)
+      if (existing?.bizCert && existing.bizCert.path !== bizCert?.path) await removeTaxFile(existing.bizCert.path).catch(() => {});
       return Response.json({ ok: true, request: forViewer(request, user, all), replaced: !!existing, matched: !!s });
     }
 

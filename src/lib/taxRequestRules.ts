@@ -11,6 +11,8 @@
 //   같은 날 대표님: "여기에 고객 이름이랑 연락처 검색하면 조회할 수 있게끔 … 관리자 빼고는 본인들 것만 조회되게끔 해야 돼"
 //   → 폼의 이름·연락처 칸에 적으면 아래에 일정이 조회됨(누르면 채워지고 그 일정에 붙음).
 //     조회·신청 내역은 관리자(대표·관리자·일정관리자)만 전부, 팀장은 본인에게 배정된 일정, 실장은 본인이 예약 넣은 일정만.
+//   같은 날 대표님: "세금계산서 발행란에 사업자등록증 첨부할 수도 있게끔" → 세금계산서 폼에 사업자등록증 첨부(선택, 사진·PDF 한 개).
+//     파일은 비공개 저장 공간 'tax-request-files' 에, 신청 기록에는 경로·이름만(bizCert). 본사는 CRM 세금계산서 신청 시트에서 열어 봄.
 //   저장: app_settings 표에 신청 1건 = 1줄 (key 'tax_request:<id>', value = 아래 TaxRequest). → lib/taxRequestStore.ts
 
 export type TaxRequestType = "cash_receipt" | "tax_invoice" | "payback";
@@ -18,6 +20,27 @@ export const TAX_REQUEST_TYPES: TaxRequestType[] = ["cash_receipt", "tax_invoice
 export type TaxRequestStatus = "requested" | "issued" | "cancelled";
 /** 현금영수증 용도 — 소득공제(개인, 휴대폰 번호) / 지출증빙(사업자, 사업자번호) */
 export type CashReceiptPurpose = "income" | "expense";
+
+/** 신청에 붙인 파일 (세금계산서 — 사업자등록증). path = 저장 공간 안 경로 'u-<올린 사람 id>/<시각>_<랜덤>.<확장자>' */
+export interface TaxFile { path: string; name: string; size: number; type: string }
+export const TAX_FILE_MAX_BYTES = 10 * 1024 * 1024;
+export const TAX_FILE_TYPES = ["image/jpeg", "image/png", "image/heic", "image/heif", "image/webp", "application/pdf"];
+export const TAX_FILE_PATH_RE = /^u-[\w-]{1,64}\/\d+_[a-z0-9]+\.[a-z0-9]{1,8}$/;
+/** 올린 사람별 폴더 — 남이 올린 파일을 내 신청에 붙이지 못하게 서버가 이 앞부분을 확인 */
+export const taxFileFolder = (userId: string) => `u-${String(userId).replace(/[^\w-]/g, "").slice(0, 64) || "x"}`;
+export function cleanTaxFile(raw: unknown): TaxFile | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const path = String(r.path ?? "");
+  if (!TAX_FILE_PATH_RE.test(path)) return undefined;
+  return {
+    path,
+    name: String(r.name ?? "").replace(/\s+/g, " ").trim().slice(0, 120) || "사업자등록증",
+    size: Math.max(0, Math.round(Number(r.size) || 0)),
+    type: String(r.type ?? "").slice(0, 80),
+  };
+}
+export const fmtFileSize = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1000))}KB`);
 
 export interface TaxRequest {
   id: string;
@@ -43,6 +66,7 @@ export interface TaxRequest {
   bizAddress?: string;
   bizType?: string; // 업태
   bizItem?: string; // 종목
+  bizCert?: TaxFile; // 사업자등록증 첨부 (선택)
   // 페이백 — 돈 받을 계좌
   bankName?: string; // 은행
   accountNumber?: string; // 계좌번호 — 숫자와 - 만
@@ -64,7 +88,7 @@ export interface TaxRequest {
 export type TaxRequestInput = Pick<
   TaxRequest,
   | "scheduleId" | "type" | "amount" | "customerName" | "customerPhone" | "purpose" | "receiptNumber"
-  | "bizNumber" | "bizName" | "ceoName" | "email" | "bizAddress" | "bizType" | "bizItem"
+  | "bizNumber" | "bizName" | "ceoName" | "email" | "bizAddress" | "bizType" | "bizItem" | "bizCert"
   | "bankName" | "accountNumber" | "accountHolder" | "memo"
 >;
 
@@ -163,11 +187,13 @@ export function checkTaxRequestInput(
   if (!ceoName) return { ok: false, error: "대표자 이름을 적어 주세요" };
   const email = String(raw.email ?? "").trim().slice(0, 120);
   if (!isEmail(email)) return { ok: false, error: "세금계산서 받을 이메일을 확인해 주세요" };
+  const bizCert = cleanTaxFile(raw.bizCert); // 사업자등록증 첨부는 선택 — 붙여도 위 내용은 적음
   return {
     ok: true,
     value: {
       scheduleId, type, amount, customerName, customerPhone, bizNumber, bizName, ceoName, email,
       bizAddress: textOf(raw.bizAddress, 160), bizType: textOf(raw.bizType, 60), bizItem: textOf(raw.bizItem, 60), memo,
+      ...(bizCert ? { bizCert } : {}),
     },
   };
 }
