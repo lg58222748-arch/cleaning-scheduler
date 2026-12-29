@@ -33,7 +33,7 @@ import { shrinkImage } from "@/lib/shrinkImage";
 import {
   checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
-  TAX_FILE_MAX_BYTES, taxIssuedFileLabel, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
+  TAX_FILE_MAX_BYTES, taxIssuedFileLabel, taxShareText, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType,
 } from "@/lib/taxRequestRules";
 import { HtCols, HtRadio, HtRow, HtSection, HtTable, HT_BTN_LINE, HT_BTN_MAIN, HT_FIXED, HT_INPUT } from "@/components/TaxFormParts";
@@ -115,12 +115,14 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [listLoading, setListLoading] = useState(false);
   const [listLoaded, setListLoaded] = useState(false);
   const [listFilter, setListFilter] = useState<ListFilter>("all");
+  const shareUrls = useRef<Record<string, string>>({}); // 발행본 경로 → 보낼 주소 (목록과 같이 받아 둠 — 보내기를 누르는 순간 바로 쓰려고)
   const loadList = useCallback(async () => {
     setListLoading(true);
-    const r = await call<{ scope: string; requests: TaxRequest[] }>({ action: "list" });
+    const r = await call<{ scope: string; requests: TaxRequest[]; shares?: Record<string, string> }>({ action: "list" });
     setListLoading(false);
     if (!r.ok) { setErr(r.error); return; }
     setErr(null);
+    shareUrls.current = r.data.shares ?? {};
     setRequests(r.data.requests ?? []);
     setScope(r.data.scope === "all" ? "all" : "mine");
     setListLoaded(true);
@@ -207,65 +209,60 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     else if (!window.open(res.data.url, "_blank")) window.location.href = res.data.url;
   };
 
-  // ── 본사 발행본: 저장 · 카톡 등으로 보내기 · 문자로 보내기 (2026-12-29 대표님: "다운로드 받거나 카톡으로 보내거나 문자로 보낼 수 있는 기능이 있어야 — 팀장들이 좀 불편하다네") ──
-  //   저장 = 내려받는 주소를 새 창으로 (앱에서는 휴대폰 브라우저가 받아 '다운로드' 폴더에 넣음).
+  // ── 본사 발행본: 카톡 등으로 보내기 · 문자로 보내기 (2026-12-29 대표님: "다운로드 받거나 카톡으로 보내거나 문자로 보낼 수 있는 기능이 있어야 — 팀장들이 좀 불편하다네")
   //   보내기 = 파일 자체가 아니라 30일 동안 열리는 주소를 보냄 (앱 껍데기가 파일을 직접 넘길 수 없어서 — 받는 사람은 주소를 눌러 봄).
-  const [fileBusy, setFileBusy] = useState(""); // 지금 처리 중인 단추 ("<path>|save" 등) — 두 번 눌림 막기
-  const shareCache = useRef(new Map<string, string>()); // path → 보낼 글 (두 번째부터는 서버를 안 기다림)
-  const saveIssued = async (r: TaxRequest, path: string) => {
-    if (fileBusy) return;
-    setFileBusy(`${path}|save`);
-    try {
-      const res = await call<{ url: string }>({ action: "file-url", id: r.id, path, download: true });
-      if (!res.ok) { await showAlert(res.error); return; }
-      if (!window.open(res.data.url, "_blank")) window.location.href = res.data.url;
-    } finally {
-      setFileBusy("");
+  //   같은 날 "저장 버튼은 없애도 될 거 같고, 카톡 보내기 문자 보내기 했을 때 렉이 오지게 걸리는데"
+  //   → [저장] 뺌. 보낼 주소는 신청 내역과 같이 받아 두고(shareUrls) 누르는 순간 바로 엶 — 서버에는 뒤에서 '보냈음'만 알림(30일을 새로 셈).
+  const [fileBusy, setFileBusy] = useState(""); // 주소를 서버에서 받아 와야 하는 드문 경우에만 ("<path>|kakao" 등)
+  const sharing = useRef(false); // 연달아 두 번 눌리는 것 막기 (1초 남짓 — 공유 창이 닫혔다는 신호를 못 받아도 단추가 죽지 않게 시간으로 풂)
+  /** 서버에 '보냈음' 알림 — 기다리지 않음. 앱이 뒤로 가도 끝까지 가게 keepalive */
+  const touchShare = (r: TaxRequest, path: string) => {
+    if (!user) return;
+    void fetch("/api/tax-requests", {
+      method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
+      body: JSON.stringify({ username: user.username, password: user.password, action: "file-share", id: r.id, path }),
+    }).catch(() => {});
+  };
+  /** 보낼 글 — 받아 둔 주소가 있으면 바로(문자열), 없으면 서버에서 받아 옴(Promise) */
+  const shareTextOf = (r: TaxRequest, path: string): string | Promise<string | null> => {
+    const url = shareUrls.current[path];
+    if (url) { touchShare(r, path); return taxShareText(r.type, url); }
+    return (async () => {
+      const res = await call<{ url: string; text: string }>({ action: "file-share", id: r.id, path });
+      if (!res.ok) { await showAlert(res.error); return null; }
+      shareUrls.current[path] = res.data.url;
+      return res.data.text;
+    })();
+  };
+  const withShareText = async (r: TaxRequest, path: string, kind: "kakao" | "sms", go: (text: string) => Promise<void> | void) => {
+    if (sharing.current) return;
+    sharing.current = true;
+    window.setTimeout(() => { sharing.current = false; }, 1200);
+    const got = shareTextOf(r, path);
+    let text: string | null;
+    if (typeof got === "string") text = got;
+    else { setFileBusy(`${path}|${kind}`); try { text = await got; } finally { setFileBusy(""); } }
+    if (text) await go(text);
+  };
+  const sendIssuedKakao = (r: TaxRequest, path: string) => withShareText(r, path, "kakao", async (text) => {
+    const cancelled = (e: unknown) => /cancel|abort/i.test(`${(e as Error)?.name || ""} ${(e as Error)?.message || ""}`);
+    // 1) 앱: 휴대폰의 '공유' 창 (카카오톡 · 문자 · 메일 등을 고름) 2) 브라우저의 공유 3) 안 되면 글을 복사
+    try { await Share.share({ text }); return; } catch (e) { if (cancelled(e)) return; }
+    if (navigator.share) {
+      try { await navigator.share({ text }); return; } catch (e) { if (cancelled(e)) return; }
     }
-  };
-  const shareTextOf = async (r: TaxRequest, path: string): Promise<string | null> => {
-    const hit = shareCache.current.get(path);
-    if (hit) return hit;
-    const res = await call<{ url: string; text: string }>({ action: "file-share", id: r.id, path });
-    if (!res.ok) { await showAlert(res.error); return null; }
-    shareCache.current.set(path, res.data.text);
-    return res.data.text;
-  };
-  const sendIssuedKakao = async (r: TaxRequest, path: string) => {
-    if (fileBusy) return;
-    setFileBusy(`${path}|kakao`);
     try {
-      const text = await shareTextOf(r, path);
-      if (!text) return;
-      const cancelled = (e: unknown) => /cancel|abort/i.test(`${(e as Error)?.name || ""} ${(e as Error)?.message || ""}`);
-      // 1) 앱: 휴대폰의 '공유' 창 (카카오톡 · 문자 · 메일 등을 고름) 2) 브라우저의 공유 3) 안 되면 글을 복사
-      try { await Share.share({ text }); return; } catch (e) { if (cancelled(e)) return; }
-      if (navigator.share) {
-        try { await navigator.share({ text }); return; } catch (e) { if (cancelled(e)) return; }
-      }
-      try {
-        await navigator.clipboard.writeText(text);
-        await showAlert("보낼 글을 복사했어요.\n카톡 대화창에 붙여 넣어 보내 주세요.");
-      } catch {
-        await showAlert(`아래 글을 복사해서 보내 주세요.\n\n${text}`);
-      }
-    } finally {
-      setFileBusy("");
+      await navigator.clipboard.writeText(text);
+      await showAlert("보낼 글을 복사했어요.\n카톡 대화창에 붙여 넣어 보내 주세요.");
+    } catch {
+      await showAlert(`아래 글을 복사해서 보내 주세요.\n\n${text}`);
     }
-  };
-  const sendIssuedSms = async (r: TaxRequest, path: string) => {
-    if (fileBusy) return;
-    setFileBusy(`${path}|sms`);
-    try {
-      const text = await shareTextOf(r, path);
-      if (!text) return;
-      const phone = (r.customerPhone || "").replace(/\D/g, "");
-      const isIOS = /iPhone|iPad/i.test(navigator.userAgent);
-      window.location.href = `sms:${phone}${isIOS ? "&" : "?"}body=${encodeURIComponent(text)}`;
-    } finally {
-      setFileBusy("");
-    }
-  };
+  });
+  const sendIssuedSms = (r: TaxRequest, path: string) => withShareText(r, path, "sms", (text) => {
+    const phone = (r.customerPhone || "").replace(/\D/g, "");
+    const isIOS = /iPhone|iPad/i.test(navigator.userAgent);
+    window.location.href = `sms:${phone}${isIOS ? "&" : "?"}body=${encodeURIComponent(text)}`;
+  });
 
   const resetForm = () => {
     dropCert(cert); setCert(null);
@@ -911,7 +908,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                     {atLabel(r.issuedAt || "")} 본사 {taxDoneWord(r.type)}{r.issueNote ? ` — ${r.issueNote}` : ""}
                   </div>
                 )}
-                {/* 본사가 CRM 에서 붙인 발행본 — 보기(사진은 앱 안에서, PDF 는 새 창) · 저장 · 카톡 등으로 보내기 · 문자로 보내기 */}
+                {/* 본사가 CRM 에서 붙인 발행본 — 보기(사진은 앱 안에서, PDF 는 새 창) · 카톡 등으로 보내기 · 문자로 보내기 */}
                 {!!r.issuedFiles?.length && (
                   <div className="mt-1.5 space-y-1.5">
                     {r.issuedFiles.map((f, i) => (
@@ -922,9 +919,6 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                           className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold text-emerald-700 active:bg-emerald-50"
                         >
                           {taxIssuedFileLabel(r.type)}{r.issuedFiles!.length > 1 ? ` ${i + 1}` : ""} 보기
-                        </button>
-                        <button type="button" disabled={!!fileBusy} onClick={() => saveIssued(r, f.path)} className={ISSUED_BTN}>
-                          {fileBusy === `${f.path}|save` ? "…" : "저장"}
                         </button>
                         <button type="button" disabled={!!fileBusy} onClick={() => sendIssuedKakao(r, f.path)} className={ISSUED_BTN}>
                           {fileBusy === `${f.path}|kakao` ? "…" : "카톡 보내기"}

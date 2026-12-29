@@ -2,6 +2,7 @@
 //   표를 새로 만들지 않고 이미 있는 key/value 표를 씀 (지도 설정은 key 'map' 한 줄만 읽어서 서로 안 섞임).
 //   규칙·자료형은 lib/taxRequestRules.ts. 서버(API)에서만 부름.
 //   첨부 파일(세금계산서 — 사업자등록증)은 비공개 저장 공간 'tax-request-files' (없으면 첫 올리기 때 만듦). 볼 때는 잠깐 쓰는 서명 주소.
+import { createHmac } from "node:crypto";
 import { supabase } from "@/lib/supabase";
 import type { TaxRequest } from "@/lib/taxRequestRules";
 
@@ -76,6 +77,8 @@ export async function trashTaxRequest(req: TaxRequest, by: string): Promise<void
 // ── 발행본을 고객에게 보내는 주소 — 'tax_share:<token>' 한 줄 = 파일 하나 (2026-12-29 대표님:
 //   "발행본 같은 경우 다운로드 받거나 카톡으로 보내거나 문자로 보낼 수 있는 기능이 있어야") ──
 //   token 은 짐작할 수 없는 22글자. 주소(/d/<token>)는 신청·파일이 남아 있고 보낸 지 TAX_SHARE_DAYS 일 안일 때만 열림.
+//   같은 날 대표님: "카톡 보내기 문자보내기 했을 때 렉이 오지게 걸리는데" — 누를 때마다 서버에서 주소를 받아 오느라 느렸음.
+//   → token 을 신청·파일마다 늘 같은 값(서버만 아는 값으로 만든 것)으로 바꿔서 신청 내역을 내려줄 때 주소를 같이 줌. 앱은 누르는 순간 바로 엶.
 const SHARE_PREFIX = "tax_share:";
 export type TaxShare = { token: string; requestId: string; path: string; sharedAt: string; by: string };
 const toShare = (v: unknown): TaxShare | null => {
@@ -87,17 +90,21 @@ export async function getTaxShare(token: string): Promise<TaxShare | null> {
   if (error) throw new Error(error.message);
   return toShare((data as { value?: unknown } | null)?.value);
 }
-/** 같은 파일을 전에 보낸 적이 있으면 그 주소를 다시 씀 */
-export async function findTaxShare(requestId: string, path: string): Promise<TaxShare | null> {
-  const { data, error } = await supabase
-    .from("app_settings")
-    .select("key, value")
-    .like("key", `${SHARE_PREFIX}%`)
-    .eq("value->>requestId", requestId)
-    .eq("value->>path", path)
-    .limit(1);
-  if (error) throw new Error(error.message);
-  return toShare((data as { value?: unknown }[] | null)?.[0]?.value);
+/** 그 파일의 token — 신청·파일이 같으면 늘 같은 값. 서버만 아는 값으로 만들어서 밖에서는 짐작할 수 없음 */
+export function taxShareToken(requestId: string, path: string): string {
+  return createHmac("sha256", process.env.EXTERNAL_API_KEY || "tax-share").update(`${requestId}\n${path}`).digest("base64url").slice(0, 22);
+}
+/** 보낼 주소 기록이 아직 없는 파일만 만들어 둠 — 있는 기록은 그대로 (30일 세는 날짜를 건드리지 않음) */
+export async function ensureTaxShares(items: { requestId: string; path: string }[], by: string): Promise<void> {
+  const now = new Date().toISOString();
+  for (let i = 0; i < items.length; i += 200) {
+    const rows = items.slice(i, i + 200).map((x) => {
+      const token = taxShareToken(x.requestId, x.path);
+      return { key: `${SHARE_PREFIX}${token}`, value: { token, requestId: x.requestId, path: x.path, sharedAt: now, by } satisfies TaxShare, updated_at: now, updated_by: by };
+    });
+    const { error } = await supabase.from("app_settings").upsert(rows, { onConflict: "key", ignoreDuplicates: true });
+    if (error) throw new Error(error.message);
+  }
 }
 export async function saveTaxShare(share: TaxShare): Promise<void> {
   const { error } = await supabase

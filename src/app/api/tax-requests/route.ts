@@ -1,7 +1,7 @@
 // POST /api/tax-requests { username, password, action, ... } — '세무' 탭: 현금영수증 신청 · 세금계산서 발행 · 페이백 신청
 //   2026-12-29 대표님 요청. 규칙 lib/taxRequestRules.ts · 저장 lib/taxRequestStore.ts.
 //   action:
-//     "list"   → 신청 내역 (관리자 = 전부 / 그 밖 = 내가 넣었거나 내 일정에 붙은 것만)
+//     "list"   → 신청 내역 (관리자 = 전부 / 그 밖 = 내가 넣었거나 내 일정에 붙은 것만) + shares { 발행본 경로: 보낼 주소 }
 //     "lookup" → { name?, phone? } 폼의 이름·연락처 칸으로 일정 조회 (관리자 = 전부 / 팀장 = 본인 배정 일정 / 실장 = 본인이 예약 넣은 일정)
 //                + 금액·고객 미리 채울 값 + 이미 들어온 신청
 //     "create" → 신청 저장. 조회해서 고른 일정이 있으면 그 일정에(본인 일정인지 다시 확인), 없으면 적은 이름·연락처가 같은 일정을
@@ -15,7 +15,6 @@
 //   2026-12-29 대표님: "관리자 빼고는 본인들 것만 조회되게끔" — 관리자 = 대표·관리자·일정관리자(앱의 isAdmin 과 같음).
 //     자동 연결(create)은 세무조회 누락을 막으려고 전체 일정에서 찾되, 본인 일정이 아니면 신청자에게 일정 날짜·제목을 내려주지 않음.
 //   본사 처리(발행 완료)는 CRM 재무회계 시트 → /api/external/tax-requests.
-import { randomBytes } from "node:crypto";
 import { NextRequest } from "next/server";
 import { loginUser } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
@@ -23,10 +22,10 @@ import { registrantName } from "@/lib/registrant";
 import type { User } from "@/types";
 import {
   checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, nameKey, sortTaxRequests,
-  taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, TAX_SHARE_DAYS, TAX_SHARE_TOKEN_RE, taxShareText, type TaxRequest,
+  taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, TAX_SHARE_DAYS, taxShareText, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
-  findTaxShare, getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, saveTaxShare, signTaxFileUpload, taxFileUrl,
+  ensureTaxShares, getTaxRequest, listTaxRequests, listTaxRequestsBySchedules, newTaxRequestId, removeTaxFile, saveTaxRequest, saveTaxShare, signTaxFileUpload, taxFileUrl, taxShareToken,
 } from "@/lib/taxRequestStore";
 
 import { isInternal, kstToday, matchSchedule, orValue, SCHEDULE_COLS, teamOf, type ScheduleRow } from "@/lib/taxRequestMatch";
@@ -156,7 +155,20 @@ export async function POST(req: NextRequest) {
     if (action === "list") {
       const list = await listTaxRequests();
       const mine = all ? list : list.filter((r) => r.requestedBy?.id === user.id || ownsSchedule(r, user));
-      return Response.json({ scope: all ? "all" : "mine", requests: sortTaxRequests(mine).map((r) => forViewer(r, user, all)) });
+      // 본사가 붙인 발행본마다 '보낼 주소'를 같이 내려줌 — 앱이 카톡·문자 보내기를 누르는 순간 서버를 안 기다리고 바로 열게.
+      // 주소 기록은 최근 60일 신청 것만 여기서 미리 만들어 두고(있는 건 그대로), 더 오래된 건 보낼 때 만들어짐.
+      const origin = new URL(req.url).origin;
+      const shares: Record<string, string> = {};
+      const fresh: { requestId: string; path: string }[] = [];
+      const since = Date.now() - 60 * 86400_000;
+      for (const r of mine) {
+        for (const f of r.issuedFiles ?? []) {
+          shares[f.path] = `${origin}/d/${taxShareToken(r.id, f.path)}`;
+          if ((Date.parse(r.requestedAt) || 0) >= since) fresh.push({ requestId: r.id, path: f.path });
+        }
+      }
+      await ensureTaxShares(fresh, user.name).catch((e) => console.error("[tax-requests] share prepare", e)); // 실패해도 목록은 내려줌
+      return Response.json({ scope: all ? "all" : "mine", requests: sortTaxRequests(mine).map((r) => forViewer(r, user, all)), shares });
     }
 
     if (action === "lookup") {
@@ -195,14 +207,14 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "file-share") {
-      // 본사가 붙인 발행본만 — 고객에게 카톡·문자로 보낼 주소. 같은 파일은 같은 주소를 다시 쓰고, 보낼 때마다 30일이 새로 시작됨
+      // 본사가 붙인 발행본만 — 고객에게 카톡·문자로 보낼 주소. 같은 파일은 늘 같은 주소이고, 보낼 때마다 30일이 새로 시작됨
+      // (앱은 목록에서 받은 주소로 먼저 열고, 이 호출은 뒤에서 날짜만 새로 고침)
       const found = await getTaxRequest(String(body.id || ""));
       const wantPath = String(body.path || "");
       const file = wantPath ? found?.issuedFiles?.find((f) => f.path === wantPath) : undefined;
       if (!found || !file) return Response.json({ error: "첨부한 파일이 없어요" }, { status: 404 });
       if (!all && found.requestedBy?.id !== user.id && !ownsSchedule(found, user)) return Response.json({ error: "볼 수 없는 신청이에요" }, { status: 403 });
-      const old = await findTaxShare(found.id, file.path);
-      const token = old?.token && TAX_SHARE_TOKEN_RE.test(old.token) ? old.token : randomBytes(16).toString("base64url");
+      const token = taxShareToken(found.id, file.path);
       await saveTaxShare({ token, requestId: found.id, path: file.path, sharedAt: new Date().toISOString(), by: user.name });
       return Response.json({ url: `${new URL(req.url).origin}/d/${token}`, text: taxShareText(found.type, `${new URL(req.url).origin}/d/${token}`), days: TAX_SHARE_DAYS });
     }
