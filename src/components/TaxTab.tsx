@@ -36,6 +36,8 @@
 //     2개중에 선택하게끔해줘" → 나뉜 예약이면 바로 채우지 않고 연락처 아래 '서비스 선택' 줄(입주청소 · 12/29(화) / 탄성코트 · 12/26(토))을 띄움.
 //     고르면 그 서비스 일정의 금액·날짜·품목이 채워지고 그 일정에 신청이 붙음. 다른 쪽을 누르면 바로 바뀜. 안 고르고 신청은 막음.
 //     (나뉜 예약이 아닌 것 — 같은 고객의 예전 일정 — 은 전처럼 오늘과 가장 가까운 날 하나를 바로 채움)
+//   같은 날 밤 대표님(공급받는자 등록번호·종사업장 번호·상호·성명·사업장·업태·종목 칸 화면): "여기서 이부분까지는 다 없애고 그냥 사업자 등록증
+//     첨부랑 이메일주소만 남겨놔" → 공급받는자 = 사업자등록증 첨부(필수) + 이메일. 나머지 칸은 다시 넣지 말 것 (본사가 등록증을 보고 발행).
 //   같은 날 대표님: "청소앱 없는 사람을 위해서 그냥 링크도 만들어 줄 수 있어? 현금영수증 · 세금계산서 · 페이백 발행"
 //   → 로그인 없이 여는 화면 /tax (components/TaxPublic) 이 이 폼을 그대로 씀: user = null 이면 '링크 신청'.
 //     링크 신청은 넣기만 됨 — 신청 내역·취소·파일 보기 없음, 서버는 /api/tax-requests/public (일정을 찾았는지도 안 알려 줌).
@@ -46,7 +48,7 @@ import { Share } from "@capacitor/share";
 import { showAlert, showConfirm } from "@/lib/dialog";
 import { shrinkImage } from "@/lib/shrinkImage";
 import {
-  checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, isFullPhone, nameKey, parseAmount, purposeLabel, typeBizNumber, typePhone, taxVatOf, type TaxVatMode,
+  checkTaxRequestInput, fmtPhoneNumber, isFullPhone, nameKey, parseAmount, purposeLabel, typeBizNumber, typePhone, taxVatOf, type TaxVatMode,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
   TAX_FILE_MAX_BYTES, TAX_IMAGE_TYPE_RE, TAX_VIEW_SECONDS, taxIssuedFileLabel, taxShareText, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType, taxAmountsLabel,
@@ -213,20 +215,13 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
   const [taxFree, setTaxFree] = useState(false); // 거래유형 '면세'
   const [receiptNumber, setReceiptNumber] = useState("");
   const [numTouched, setNumTouched] = useState(false); // 발급수단번호를 직접 고쳤는지 — 안 고쳤으면 소득공제는 고객 연락처를 따라감
-  // 세금계산서 — 작성일자 · 품목 · 청구/영수 · 종사업장번호
+  // 세금계산서 — 작성일자 · 품목 · 청구/영수
   const [writeDate, setWriteDate] = useState("");
   const [dateTouched, setDateTouched] = useState(false); // 안 골랐으면 오늘
   const [itemName, setItemName] = useState("");
   const [chargeType, setChargeType] = useState<TaxChargeType>("receipt");
-  const [subBizNumber, setSubBizNumber] = useState("");
-  const [bizNumber, setBizNumber] = useState("");
-  const [bizName, setBizName] = useState("");
-  const [ceoName, setCeoName] = useState("");
   const [emailId, setEmailId] = useState(""); // 이메일 앞 @ 뒤 — 홈택스처럼 두 칸
   const [emailHost, setEmailHost] = useState("");
-  const [bizAddress, setBizAddress] = useState("");
-  const [bizType, setBizType] = useState("");
-  const [bizItem, setBizItem] = useState("");
   const [bankName, setBankName] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
   const [accountHolder, setAccountHolder] = useState("");
@@ -378,8 +373,8 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
     dropCert(cert); setCert(null);
     setCustomerName(""); setCustomerPhone(""); setAmount(""); setDepositAmt(""); setBalanceAmt(""); setExtraAmt(""); setVatMode(""); autoAmount.current = "";
     setPurpose("income"); setSelfIssue(false); setTaxFree(false); setReceiptNumber(""); setNumTouched(false);
-    setWriteDate(""); setDateTouched(false); setItemName(""); setChargeType("receipt"); setSubBizNumber("");
-    setBizNumber(""); setBizName(""); setCeoName(""); setEmailId(""); setEmailHost(""); setBizAddress(""); setBizType(""); setBizItem("");
+    setWriteDate(""); setDateTouched(false); setItemName(""); setChargeType("receipt");
+    setEmailId(""); setEmailHost("");
     setBankName(""); setAccountNumber(""); setAccountHolder("");
     setMemo(""); setFormErr(null);
     setLoaded(null); setChoices(null); setLook(""); lookKey.current = ""; autoItem.current = ""; autoDate.current = ""; autoFill.current = null;
@@ -534,13 +529,13 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
       scheduleId: loaded?.id ?? "",
       type, customerName, customerPhone, amount, purpose,
       receiptNumber: receiptValue, selfIssue, taxFree,
-      bizNumber, subBizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem,
+      email,
       writeDate: writeDateValue, itemName, chargeType,
       depositAmount: depositAmt, balanceAmount: balanceAmt, extraAmount: extraAmt, vatMode,
       bizCert: type === "tax_invoice" ? cert ?? undefined : undefined,
       bankName, accountNumber, accountHolder, memo,
     };
-    const checked = checkTaxRequestInput(raw);
+    const checked = checkTaxRequestInput(raw, { certOnFile: !!openSame?.bizCert });
     if (!checked.ok) { setFormErr(checked.error); return; }
     setFormErr(null);
     const v = checked.value;
@@ -551,8 +546,8 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
         ? `${purposeLabel(v.purpose)} · ${taxNumberLabel(v)}${v.selfIssue ? " (자진발급)" : ""}${v.taxFree ? " · 면세" : ""}\n`
         : v.type === "payback"
           ? `${taxNumberLabel(v)}\n`
-          : `${v.bizName ? `${v.bizName} · ` : ""}${fmtBizNumber(v.bizNumber || "")}\n` +
-            `작성일자 ${v.writeDate || "-"}${v.itemName ? ` · ${v.itemName}` : ""}${v.chargeType ? ` · ${chargeTypeLabel(v.chargeType)}` : ""}\n${taxAmountsLabel(v) ? `${taxAmountsLabel(v)}\n` : ""}${v.bizCert ? "사업자등록증 첨부\n" : ""}`) +
+          : `${v.bizCert ? "사업자등록증 첨부" : "앞서 첨부한 사업자등록증"} · ${v.email}\n` +
+            `작성일자 ${v.writeDate || "-"}${v.itemName ? ` · ${v.itemName}` : ""}${v.chargeType ? ` · ${chargeTypeLabel(v.chargeType)}` : ""}\n${taxAmountsLabel(v) ? `${taxAmountsLabel(v)}\n` : ""}`) +
       (openSame ? "\n앞서 넣은 같은 신청이 이 내용으로 바뀌어요.\n" : "") +
       "\n본사에 신청할까요?";
     if (!(await showConfirm(summary))) return;
@@ -969,8 +964,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
               </HtTable>
             </div>
 
+            {/* 2026-12-29 밤 대표님: "이부분까지는 다 없애고 그냥 사업자 등록증 첨부랑 이메일주소만 남겨놔"
+                  → 등록번호·종사업장 번호·상호·성명·사업장·업태·종목 칸을 없앰. 본사가 등록증을 보고 발행하므로 등록증은 필수 */}
             <HtTable tone="blue" side="공급받는자">
-              <HtRow narrow label="등록증">
+              <HtRow narrow label="등록증" required>
                 <input
                   ref={certInput}
                   type="file"
@@ -997,43 +994,8 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                 <div className="text-[11px] text-gray-400 leading-snug break-keep">
                   {!cert && openSame?.bizCert
                     ? "앞서 첨부한 등록증이 있어요 — 새로 안 붙이면 그대로 써요."
-                    : "사진 · PDF 한 개. 첨부하면 상호 · 성명은 안 적어도 돼요."}
+                    : "사진 · PDF 한 개. 등록증에 적힌 대로 본사가 발행해요."}
                 </div>
-              </HtRow>
-              <HtRow narrow label="등록번호" required>
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  value={bizNumber}
-                  onChange={(e) => typeWithDashes(e, typeBizNumber, setBizNumber)}
-                  placeholder="000-00-00000"
-                  className={HT_INPUT}
-                />
-              </HtRow>
-              <HtRow narrow label="종사업장 번호">
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  value={subBizNumber}
-                  onChange={(e) => setSubBizNumber(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                  placeholder="없으면 비워 두세요"
-                  className={HT_INPUT}
-                />
-              </HtRow>
-              <HtRow narrow label="상호" required={!cert}>
-                <input type="text" value={bizName} onChange={(e) => setBizName(e.target.value)} placeholder={cert ? "안 적어도 돼요" : "회사 이름"} className={HT_INPUT} />
-              </HtRow>
-              <HtRow narrow label="성명" required={!cert}>
-                <input type="text" value={ceoName} onChange={(e) => setCeoName(e.target.value)} placeholder={cert ? "안 적어도 돼요" : "대표자 이름"} className={HT_INPUT} />
-              </HtRow>
-              <HtRow narrow label="사업장">
-                <input type="text" value={bizAddress} onChange={(e) => setBizAddress(e.target.value)} placeholder="사업장 주소 (알면)" className={HT_INPUT} />
-              </HtRow>
-              <HtRow narrow label="업태">
-                <input type="text" value={bizType} onChange={(e) => setBizType(e.target.value)} placeholder="알면" className={HT_INPUT} />
-              </HtRow>
-              <HtRow narrow label="종목">
-                <input type="text" value={bizItem} onChange={(e) => setBizItem(e.target.value)} placeholder="알면" className={HT_INPUT} />
               </HtRow>
               <HtRow narrow label="이메일" required>
                 <div className="flex items-center gap-1">
@@ -1200,7 +1162,7 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                   <span className="text-[15px] font-bold text-gray-900">{won(r.amount)}</span>
                 </div>
                 <div className="mt-0.5 text-sm text-gray-700 break-words">
-                  {r.type === "tax_invoice" && r.bizName ? `${r.bizName} · ` : ""}{taxNumberLabel(r)}
+                  {r.type === "tax_invoice" && r.bizName ? `${r.bizName} · ` : ""}{taxNumberLabel(r)}{r.type === "tax_invoice" && !r.bizNumber && r.email ? ` · ${r.email}` : ""}
                   {r.type === "cash_receipt" && r.selfIssue ? " · 자진발급" : ""}{r.type === "cash_receipt" && r.taxFree ? " · 면세" : ""}
                 </div>
                 {r.type === "tax_invoice" && (r.writeDate || r.itemName || r.chargeType) && (

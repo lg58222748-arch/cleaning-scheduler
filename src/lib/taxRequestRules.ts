@@ -14,6 +14,9 @@
 //   같은 날 대표님: "세금계산서 발행란에 사업자등록증 첨부할 수도 있게끔" → 세금계산서 폼에 사업자등록증 첨부(선택, 사진·PDF 한 개).
 //     파일은 비공개 저장 공간 'tax-request-files' 에, 신청 기록에는 경로·이름만(bizCert). 본사는 CRM 세금계산서 신청 시트에서 열어 봄.
 //   이어서 대표님: (첨부하면 상호·대표자 안 적어도 되게 할지 묻자) "네" → 사업자등록증을 붙이면 상호·대표자는 비워도 됨(사업자번호·이메일은 그대로 필수).
+//   같은 날 밤 대표님(폼의 공급받는자 등록번호~종목 칸 화면): "여기서 이부분까지는 다 없애고 그냥 사업자 등록증 첨부랑 이메일주소만 남겨놔"
+//     → 공급받는자 = 사업자등록증 첨부 + 이메일 둘뿐. 등록번호 칸이 없어졌으니 **사업자등록증이 필수**(본사가 등록증을 보고 발행).
+//       예전 화면(아직 새로 안 받은 앱)에서 등록번호를 적어 보낸 신청은 등록증 없이도 그대로 받음. bizNumber·bizName… 칸은 기록에만 남음(예전 신청).
 //     "삭제할 수 있게 해줘"(CRM 신청 시트) → 본사가 지우면 신청 줄을 'tax_trash:<id>' 로 옮김 — 앱·시트·세무조회 어디에도 안 나옴(잘못 지웠을 때 되살릴 수 있게 줄은 남김).
 //     "본사 쪽에서 현금영수증이나 세금계산서 발행 후 첨부하면 앱에서도 볼 수 있게끔" → 본사가 CRM 시트에서 붙인 발행본(issuedFiles)을 앱 신청 내역에서 봄.
 //   이어서 대표님(홈택스 발급 화면 두 장): "현금영수증은 1번 이미지, 세금계산서는 2번 이미지로 나오게끔 … 청소앱에서 말하는 거야,
@@ -216,8 +219,14 @@ export function isEmail(v: string): boolean {
 }
 
 /** 신청 값 검사 + 정리. 화면(보내기 전)과 서버(저장 전)가 같은 함수를 씀 */
+/** 세금계산서 신청에 공급받는자 정보가 하나도 없음 — 사업자등록증도, (예전 화면에서 적던) 등록번호도 없음 */
+export const TAX_CERT_NEEDED = "사업자등록증을 첨부해 주세요 — 등록증에 적힌 대로 본사가 발행해요";
+export const lacksBizCert = (v: { type: TaxRequestType; bizNumber?: string; bizCert?: TaxFile }) => v.type === "tax_invoice" && !v.bizCert && !v.bizNumber;
+
+/** certOnFile = 앞서 넣은 같은 신청에 붙여 둔 등록증이 있어 새로 안 붙여도 됨 (서버는 그 신청을 찾은 뒤 lacksBizCert 로 따로 확인) */
 export function checkTaxRequestInput(
-  raw: Record<string, unknown>
+  raw: Record<string, unknown>,
+  opts: { certOnFile?: boolean } = {}
 ): { ok: true; value: TaxRequestInput } | { ok: false; error: string } {
   const scheduleId = String(raw.scheduleId ?? "").trim(); // 앱은 안 보냄 — 서버가 이름·연락처로 찾음
   const type = TAX_REQUEST_TYPES.find((t) => t === raw.type) ?? null;
@@ -267,16 +276,18 @@ export function checkTaxRequestInput(
     };
   }
 
+  // 공급받는자 = 사업자등록증 + 이메일 (2026-12-29 밤, 등록번호~종목 칸을 없앰). 등록증이 없으면 예전 화면처럼 등록번호라도 있어야 함.
+  // 등록번호·종사업장번호·상호·성명은 예전 화면에서 온 값이면 그대로 받음 (적었으면 자릿수는 확인)
+  // 안내는 화면 순서대로 — 금액(위쪽) → 등록증 → 이메일(맨 아래 공급받는자)
+  if (amountError) return { ok: false, error: amountError };
+  const bizCert = cleanTaxFile(raw.bizCert);
   const bizNumber = digitsOf(raw.bizNumber);
-  if (!isBizNumber(bizNumber)) return { ok: false, error: "공급받는자 등록번호(사업자등록번호 10자리)를 적어 주세요" };
+  if (bizNumber && !isBizNumber(bizNumber)) return { ok: false, error: "공급받는자 등록번호는 사업자등록번호 10자리예요" };
+  if (!bizCert && !bizNumber && !opts.certOnFile) return { ok: false, error: TAX_CERT_NEEDED };
   const subBizNumber = digitsOf(raw.subBizNumber);
   if (subBizNumber && subBizNumber.length !== 4) return { ok: false, error: "종사업장번호는 숫자 4자리예요 (없으면 비워 두세요)" };
-  // 사업자등록증을 붙였으면 상호·대표자는 비워도 됨 (본사가 등록증에서 읽음). 사업자번호·이메일은 그대로 필수
-  const bizCert = cleanTaxFile(raw.bizCert);
   const bizName = textOf(raw.bizName, 80);
-  if (!bizName && !bizCert) return { ok: false, error: "상호(회사 이름)를 적어 주세요 — 사업자등록증을 첨부하면 안 적어도 돼요" };
   const ceoName = textOf(raw.ceoName, 40);
-  if (!ceoName && !bizCert) return { ok: false, error: "성명(대표자 이름)을 적어 주세요 — 사업자등록증을 첨부하면 안 적어도 돼요" };
   const email = String(raw.email ?? "").trim().slice(0, 120);
   if (!isEmail(email)) return { ok: false, error: "세금계산서 받을 이메일을 확인해 주세요" };
   // 작성일자·품목·청구/영수 — 홈택스 모양 폼에서 옴 (예전 화면에서 온 신청엔 없음)
@@ -291,7 +302,6 @@ export function checkTaxRequestInput(
   const vatMode: TaxVatMode | undefined = !baseAmount ? undefined : raw.vatMode === "separate" ? "separate" : raw.vatMode === "included" ? "included" : undefined;
   const vatAmount = vatMode === "separate" ? taxVatOf(baseAmount) : vatMode === "included" ? 0 : parseAmount(raw.vatAmount);
   if (Math.max(depositAmount, balanceAmount, extraAmount, vatAmount) > TAX_AMOUNT_MAX) return { ok: false, error: "예약금 · 잔금 · 추가금 · 부가세가 너무 커요 — 다시 확인해 주세요" };
-  if (amountError) return { ok: false, error: amountError };
   return {
     ok: true,
     value: {
@@ -394,12 +404,12 @@ export function fmtPhoneNumber(d: string): string {
   return s;
 }
 
-/** 발행에 쓰는 번호 — 현금영수증은 휴대폰/사업자번호, 세금계산서는 사업자번호, 페이백은 받을 계좌 (보기 좋게) */
+/** 발행에 쓰는 번호 — 현금영수증은 휴대폰/사업자번호, 세금계산서는 사업자등록증(예전 신청은 사업자번호), 페이백은 받을 계좌 (보기 좋게) */
 export function taxNumberLabel(
-  r: Pick<TaxRequest, "type" | "purpose" | "receiptNumber" | "bizNumber" | "bankName" | "accountNumber" | "accountHolder">
+  r: Pick<TaxRequest, "type" | "purpose" | "receiptNumber" | "bizNumber" | "bizCert" | "bankName" | "accountNumber" | "accountHolder">
 ): string {
   if (r.type === "payback") return `${r.bankName || ""} ${r.accountNumber || ""}${r.accountHolder ? ` · 예금주 ${r.accountHolder}` : ""}`.trim();
-  if (r.type === "tax_invoice") return fmtBizNumber(r.bizNumber || "");
+  if (r.type === "tax_invoice") return fmtBizNumber(r.bizNumber || "") || (r.bizCert ? "사업자등록증 첨부" : "");
   return r.purpose === "expense" ? fmtBizNumber(r.receiptNumber || "") : fmtPhoneNumber(r.receiptNumber || "");
 }
 

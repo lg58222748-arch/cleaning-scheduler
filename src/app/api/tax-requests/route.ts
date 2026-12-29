@@ -26,7 +26,7 @@ import { supabase } from "@/lib/supabase";
 import { registrantName } from "@/lib/registrant";
 import type { User } from "@/types";
 import {
-  checkTaxRequestInput, customerFromNote, findOpenRequest, findOpenUnlinked, isExactCustomer, isFullPhone, nameKey, serviceOfTitle, sortTaxRequests,
+  checkTaxRequestInput, lacksBizCert, TAX_CERT_NEEDED, customerFromNote, findOpenRequest, findOpenUnlinked, isExactCustomer, isFullPhone, nameKey, serviceOfTitle, sortTaxRequests,
   taxFileFolder, TAX_FILE_MAX_BYTES, TAX_FILE_PATH_RE, TAX_FILE_TYPES, TAX_SHARE_DAYS, TAX_VIEW_PRELINK_MAX, TAX_VIEW_SECONDS, taxShareText, type TaxRequest,
 } from "@/lib/taxRequestRules";
 import {
@@ -315,7 +315,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "create") {
-      const checked = checkTaxRequestInput(body);
+      const checked = checkTaxRequestInput(body, { certOnFile: true }); // 등록증은 아래에서 앞선 신청 것까지 본 뒤 확인
       if (!checked.ok) return Response.json({ error: checked.error }, { status: 400 });
       const input = checked.value;
       let s: ScheduleRow | null;
@@ -359,6 +359,8 @@ export async function POST(req: NextRequest) {
       } else if (!bizCert && input.type === "tax_invoice") {
         bizCert = existing?.bizCert;
       }
+      // 공급받는자 정보는 사업자등록증뿐 — 새로도 안 붙였고 앞선 신청에도 없으면 받지 않음 (예전 화면에서 등록번호를 적어 보낸 것은 그대로 받음)
+      if (lacksBizCert({ ...input, bizCert })) return Response.json({ error: TAX_CERT_NEEDED }, { status: 400 });
       const request: TaxRequest = {
         ...input,
         bizCert,
