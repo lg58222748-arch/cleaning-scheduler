@@ -81,10 +81,11 @@ export function HtCols({ cols, head, children }: { cols: string; head?: boolean;
 /** 홈택스 라디오 (여 / 부 · 과세 / 면세 · 청구 / 영수) */
 export function HtRadio<T extends string>({ name, value, options, onChange }: { name: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
-    <span className="inline-flex items-center gap-4">
+    <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-0.5">
       {options.map(([v, label]) => (
-        <label key={v} className="inline-flex items-center gap-1.5 py-1 text-[15px] text-gray-900 select-none">
-          <input type="radio" name={name} checked={value === v} onChange={() => onChange(v)} className="w-[18px] h-[18px] accent-blue-600" />
+        // whitespace-nowrap: 좁은 폰에서 '포함'이 '포 / 함'처럼 글자마다 줄이 바뀌던 것 — 자리가 모자라면 항목째로 다음 줄로
+        <label key={v} className="inline-flex items-center gap-1.5 py-1 text-[15px] text-gray-900 select-none whitespace-nowrap">
+          <input type="radio" name={name} checked={value === v} onChange={() => onChange(v)} className="w-[18px] h-[18px] shrink-0 accent-blue-600" />
           {label}
         </label>
       ))}

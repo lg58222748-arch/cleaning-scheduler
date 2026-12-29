@@ -714,9 +714,10 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
               <HtRow label="잔금">{moneyRow(balanceAmt, typeQuote(setBalanceAmt, 1))}</HtRow>
               <HtRow label="추가금">{moneyRow(extraAmt, typeQuote(setExtraAmt, 2))}</HtRow>
               <HtRow label="부가세" required={quoteBase > 0}>
-                <div className="flex items-center justify-between gap-2">
+                {/* 좁은 폰에선 금액이 다음 줄(오른쪽)로 내려감 — 글자가 세로로 쪼개지지 않게 */}
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                   <HtRadio<TaxVatMode | ""> name="vat-mode" value={vatMode} options={[["included", "포함"], ["separate", "별도"]]} onChange={pickVatMode} />
-                  <span className="flex items-baseline gap-1.5 px-1 whitespace-nowrap">
+                  <span className="ml-auto flex items-baseline gap-1.5 px-1 whitespace-nowrap">
                     <b data-vat-amount className="text-[15px] text-gray-900">{vatMode ? num(quoteVat) : "-"}</b>
                     <span className="text-[13px] text-gray-600">원</span>
                   </span>

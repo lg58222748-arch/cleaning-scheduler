@@ -10,6 +10,7 @@ import { DayInfoLine } from "@/components/DayMarks";
 import MemberFilterPanel from "@/components/MemberFilterPanel";
 import ReviewsTab from "@/components/ReviewsTab";
 import TaxTab from "@/components/TaxTab";
+import KeyboardWatcher from "@/components/KeyboardWatcher";
 import EditableInfoRow from "@/components/EditableInfoRow";
 import { getDayInfo } from "@/lib/koreanCalendar";
 
@@ -1399,11 +1400,14 @@ export default function Home() {
 
   return (
     <div
+      data-app-root
       className="h-[100dvh] bg-white flex flex-col overflow-hidden"
       // 하단 여백 = 탭바 높이(3.5rem) + 안전영역. 예전엔 pb-14 고정이라
       // 안전영역만큼 탭바가 콘텐츠를 덮어 아래가 잘렸음.
+      // (키보드가 올라와 있는 동안은 탭바를 숨기고 이 여백도 없앰 — KeyboardWatcher + globals.css 'kb-open')
       style={{ paddingTop: "var(--safe-top)", paddingBottom: "calc(3.5rem + var(--safe-bottom))" }}
     >
+      <KeyboardWatcher />
       {/* 오프라인 배너 — 인터넷 끊김 알림 (action 시도 전에 사용자가 인지) */}
       {!isOnline && (
         <div
@@ -1882,7 +1886,7 @@ export default function Home() {
 
 
       {/* Bottom tab bar - mobile style */}
-      <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 z-40" style={{ paddingBottom: "var(--safe-bottom)" }}>
+      <nav data-bottom-nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 z-40" style={{ paddingBottom: "var(--safe-bottom)" }}>
         <div className="flex items-center justify-around h-14 max-w-lg mx-auto">
           {/* 탭 순서 — 2026-12-29 대표님: "관리가 제일 오른쪽으로 가야지 — 영업 배정 달력 세무 후기 사용자 관리 순서로"
               (활동범위는 말씀에 없어서 앞서 정한 대로 관리 바로 앞에 둠. 처음엔 "후기 세무 오른쪽으로"를 관리 뒤로 읽어 잘못 옮겼었음) */}

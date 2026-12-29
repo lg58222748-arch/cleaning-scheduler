@@ -21,6 +21,15 @@
 html, body {
   height: 100%;
 }
+
+/* 화면 키보드가 올라와 있는 동안(KeyboardWatcher 가 <html> 에 kb-open 을 붙임) —
+   하단 탭 줄이 키보드 바로 위로 딸려 올라와 적는 칸을 가리던 것을 숨기고, 그 자리만큼의 아래 여백도 없앰 */
+html.kb-open [data-bottom-nav] {
+  display: none;
+}
+html.kb-open [data-app-root] {
+  padding-bottom: 0 !important;
+}
 body {
   background: var(--background);
   color: var(--foreground);
