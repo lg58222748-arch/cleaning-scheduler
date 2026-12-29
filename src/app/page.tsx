@@ -1940,6 +1940,36 @@ export default function Home() {
             <span className="text-[10px] font-medium">사용자</span>
           </button>
 
+          {/* 활동범위 — 2026-12-29 대표님: "활동범위 관리 앞으로 옮겨" → 관리 바로 앞 (그 뒤 후기·세무는 맨 오른쪽으로 옮김) */}
+          <button
+            onClick={() => switchTab("area")}
+            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
+              activeTab === "area" ? "text-blue-500" : "text-gray-400"
+            }`}
+          >
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "area" ? 2.5 : 1.5} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "area" ? 2.5 : 1.5} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            <span className="text-[10px] font-medium">활동범위</span>
+          </button>
+
+          {/* 관리 */}
+          {canManage && (
+          <button
+            onClick={() => switchTab("manage")}
+            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
+              activeTab === "manage" ? "text-blue-500" : "text-gray-400"
+            }`}
+          >
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "manage" ? 2.5 : 1.5} d="M4 6h16M4 10h16M4 14h16M4 18h16" />
+            </svg>
+            <span className="text-xs font-medium">{canManageAdvanced ? "관리" : "더보기"}</span>
+          </button>
+          )}
+
+          {/* 후기 · 세무 — 2026-12-29 대표님: "여기서 후기 세무 오른쪽으로 옮겨줘" → 맨 오른쪽(관리 뒤)으로. 순서: … 사용자 · 활동범위 · 관리 · 후기 · 세무 */}
           {/* 후기 */}
           {canReviews && (
             <button
@@ -1968,35 +1998,6 @@ export default function Home() {
               </svg>
               <span className="text-[10px] font-medium">세무</span>
             </button>
-          )}
-
-          {/* 활동범위 — 2026-12-29 대표님: "활동범위 관리 앞으로 옮겨" → 후기·세무 뒤, 관리 바로 앞 */}
-          <button
-            onClick={() => switchTab("area")}
-            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
-              activeTab === "area" ? "text-blue-500" : "text-gray-400"
-            }`}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "area" ? 2.5 : 1.5} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "area" ? 2.5 : 1.5} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
-            <span className="text-[10px] font-medium">활동범위</span>
-          </button>
-
-          {/* 관리 */}
-          {canManage && (
-          <button
-            onClick={() => switchTab("manage")}
-            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
-              activeTab === "manage" ? "text-blue-500" : "text-gray-400"
-            }`}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "manage" ? 2.5 : 1.5} d="M4 6h16M4 10h16M4 14h16M4 18h16" />
-            </svg>
-            <span className="text-xs font-medium">{canManageAdvanced ? "관리" : "더보기"}</span>
-          </button>
           )}
         </div>
       </nav>
