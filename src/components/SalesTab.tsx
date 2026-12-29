@@ -56,6 +56,7 @@ interface FormSession {
 }
 
 interface ConfirmSession {
+  parsedTextKey?: string; // 이 탭에 실제로 파싱해 넣은 내용(띄어쓰기 무시) — 같은 내용을 또 파싱하지 않게 하는 데 씀. 붙여넣기 칸(customerText)은 다음 손님 글로 바뀔 수 있어 따로 적어 둠
   id: string;
   name: string;
   services: ServiceEntry[];
@@ -432,6 +433,9 @@ function regexExtract(t: string): { name: string; phone: string; addr: string; w
 function makeFormSession(name: string): FormSession {
   return { id: "f-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6), name, services: [], pyeong: "", buildType: "선택", pyeongNote: "", salesNote: "", copied: new Set(), formText: "", region: "default" };
 }
+
+// 붙여넣은 내용이 같은지 볼 때 쓰는 값 — 띄어쓰기·줄바꿈 차이는 같은 내용으로 봄
+const sameTextKey = (t: string) => (t || "").replace(/\s+/g, " ").trim();
 
 function makeConfirmSession(name: string): ConfirmSession {
   return {
@@ -856,6 +860,21 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
     const textSnapshot = customerText;
     const prevActiveId = activeConfirmId;
 
+    // 같은 내용이면 파싱은 한 번만 (2026-12-29 대표님: "똑같은 내용 넣어도 계속 파싱되는 증상이 있는데 똑같은 내용이면 1회만 되게끔")
+    //   전에는 이미 파싱된 탭에서 단추를 또 누르면 같은 내용으로 확정2·확정3 탭이 계속 생겼음 (AI 도 매번 다시 부름).
+    //   열려 있는 탭 중 같은 내용으로 이미 파싱된 탭이 있으면 그 탭을 보여 주고 끝냄 — 파싱에 실패한 탭·닫은 탭의 내용은 다시 할 수 있음.
+    //   비교는 '그 탭에 실제로 파싱해 넣은 내용'(parsedTextKey)으로 함. 붙여넣기 칸의 글로 비교하면, 파싱된 탭에 다음 손님 글을 붙여넣었을 때 막혀 버림.
+    const textKey = sameTextKey(textSnapshot);
+    const already = confirmSessions.find(s => !!s.parsedTextKey && s.parsedTextKey === textKey && !!(s.parsedName || s.parsedAddr || s.parsedPhone || s.confirmed)); // 손으로 다 비운 탭은 다시 파싱할 수 있게
+    if (already) {
+      if (already.id !== activeConfirmId) setActiveConfirmId(already.id);
+      setParseDone(false);
+      setParseError(`⚠️ 이미 파싱한 내용이에요 (${already.name}${already.parsedName ? " · " + already.parsedName : ""}) — 같은 내용은 한 번만 파싱돼요.\n다시 하려면 내용을 고치거나 그 탭을 닫고 눌러 주세요`);
+      setTimeout(() => setParseError(""), 6000);
+      setTimeout(() => parsedResultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 100);
+      return;
+    }
+
     // 현재 세션이 비어있으면 재사용, 데이터 있으면 새 세션 생성
     const isCurrentEmpty = !activeConfirm.parsedName && !activeConfirm.parsedAddr && !activeConfirm.parsedPhone && !activeConfirm.confirmed;
     let newSession: ReturnType<typeof makeConfirmSession> | null = null;
@@ -879,7 +898,9 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
     // 파싱 성공 시 양식발송 탭 데이터 초기화 (다음 고객용으로 깨끗하게).
     const resetForm = () => updateForm({ services: [], pyeong: "", buildType: "선택", pyeongNote: "", salesNote: "", copied: new Set() });
 
+    const targetId = parseTargetIdRef.current;
     const finishSuccess = () => {
+      setConfirmSessions(prev => prev.map(s => s.id === targetId ? { ...s, parsedTextKey: textKey } : s)); // 이 내용은 파싱 끝 — 같은 내용으로 또 누르면 이 탭을 보여 줌
       parseTargetIdRef.current = null;
       resetForm();
       setParsing(false);
@@ -1634,7 +1655,7 @@ export default function SalesTab({ userName, onCreated, isAdmin = false, canEdit
             <button onClick={parseCustomer} disabled={parsing}
               className="mt-2 w-full py-3.5 rounded-xl text-sm font-bold text-white disabled:opacity-70 transition-colors"
               style={{ background: parseError ? (parseError.startsWith("⚠️") ? "#d97706" : "#dc2626") : parseDone ? "#00a35e" : "#1c1c1e" }}>
-              {parsing ? "🔄 AI 파싱 처리중..." : parseError ? (parseError.startsWith("⚠️") ? (parseError.includes("누락") ? "⚠️ 일부 누락" : "⚠️ 확인 필요") : "❌ 파싱 실패") : parseDone ? "✅ 자동파싱 완료!" : "🤖 AI 자동 파싱"}
+              {parsing ? "🔄 AI 파싱 처리중..." : parseError ? (parseError.startsWith("⚠️") ? (parseError.includes("이미 파싱") ? "⚠️ 이미 파싱한 내용" : parseError.includes("누락") ? "⚠️ 일부 누락" : "⚠️ 확인 필요") : "❌ 파싱 실패") : parseDone ? "✅ 자동파싱 완료!" : "🤖 AI 자동 파싱"}
             </button>
             {parseError && (
               <div className={`mt-2 p-2.5 border rounded-lg text-xs font-medium whitespace-pre-line ${
