@@ -17,24 +17,23 @@
 //     세금계산서: 공급자 → 공급받는자 → 작성일자·비고·합계금액/공급가액/세액 → 품목 한 줄 → 이 금액을 (청구/영수) 함 → 발급하기.
 //     공급가액·세액은 합계를 적으면 자동. 단추 이름은 홈택스와 같지만 누르면 본사로 '신청'이 들어감(발급은 본사가 함).
 //   페이백은 홈택스 화면이 아니라 예전 모양 그대로.
+//   같은 날 대표님(고객 정보 칸 화면): "일단 조회 기능 없애봐 이거 넣으니까 오류 나는 것도 있는 듯"
+//   → 이름·연락처를 적을 때 일정이 조회돼 뜨던 것(누르면 채워지고 금액·작성일자·품목도 따라오던 것)을 폼에서 뺌.
+//     이름·연락처 칸은 그대로 — 신청하면 서버가 같은 이름·연락처의 일정을 찾아 세무조회에 연결하는 건 전과 같음.
+//     서버의 조회(action 'lookup')는 남겨 둠(다시 넣으라고 하시면 화면만 되살리면 됨). 다시 넣자고 먼저 권하지 말 것.
 //   규칙은 lib/taxRequestRules.ts.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@/types";
 import { showAlert, showConfirm } from "@/lib/dialog";
 import { shrinkImage } from "@/lib/shrinkImage";
 import {
-  checkTaxRequestInput, findOpenRequest, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
+  checkTaxRequestInput, fmtBizNumber, fmtPhoneNumber, parseAmount, purposeLabel,
   taxDoneWord, taxMenuLabel, taxNumberLabel, taxStatusLabel, taxTypeLabel, TAX_REQUEST_TYPES,
   TAX_FILE_MAX_BYTES, taxIssuedFileLabel, type TaxFile, chargeTypeLabel, taxSplit, type TaxChargeType,
   type CashReceiptPurpose, type TaxRequest, type TaxRequestType,
 } from "@/lib/taxRequestRules";
 import { HtCols, HtRadio, HtRow, HtSection, HtTable, HT_BTN_LINE, HT_BTN_MAIN, HT_FIXED, HT_INPUT } from "@/components/TaxFormParts";
 
-// 이름·연락처로 조회된 일정 (서버 lookup 결과)
-type Candidate = {
-  id: string; date: string; title: string; team: string; customerName: string; customerPhone: string;
-  deposit: number; balance: number; total: number; requests: TaxRequest[];
-};
 type Mode = "home" | TaxRequestType; // home = 메뉴 세 개 + 신청 내역
 type ListFilter = "all" | "requested" | "issued";
 
@@ -136,9 +135,8 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   const [numTouched, setNumTouched] = useState(false); // 발급수단번호를 직접 고쳤는지 — 안 고쳤으면 소득공제는 고객 연락처를 따라감
   // 세금계산서 — 작성일자 · 품목 · 청구/영수 · 종사업장번호
   const [writeDate, setWriteDate] = useState("");
-  const [dateTouched, setDateTouched] = useState(false); // 안 고쳤으면 조회한 일정의 청소 날짜(없으면 오늘)
+  const [dateTouched, setDateTouched] = useState(false); // 안 골랐으면 오늘
   const [itemName, setItemName] = useState("");
-  const [itemTouched, setItemTouched] = useState(false); // 안 고쳤으면 조회한 일정의 시공 종류
   const [chargeType, setChargeType] = useState<TaxChargeType>("receipt");
   const [subBizNumber, setSubBizNumber] = useState("");
   const [bizNumber, setBizNumber] = useState("");
@@ -156,46 +154,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   const [formErr, setFormErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
-  // 이름·연락처 칸으로 일정 조회 — 0.4초 기다렸다가(칠 때마다 부르지 않게), 이름 2글자·번호 4자리부터
-  const [picked, setPicked] = useState<Candidate | null>(null); // 조회 결과에서 고른 일정
-  const [sugs, setSugs] = useState<Candidate[]>([]);
-  const [sugState, setSugState] = useState<"idle" | "loading" | "done">("idle");
-  const sugSeq = useRef(0);
-  const lookupName = customerName.trim();
-  const lookupDigits = customerPhone.replace(/\D/g, "");
-  const lookupReady = mode !== "home" && !picked && (lookupName.replace(/\s/g, "").length >= 2 || lookupDigits.length >= 4);
-  useEffect(() => {
-    if (!lookupReady) {
-      const t = setTimeout(() => { sugSeq.current++; setSugs([]); setSugState("idle"); }, 0);
-      return () => clearTimeout(t);
-    }
-    const t = setTimeout(async () => {
-      const my = ++sugSeq.current;
-      setSugState("loading");
-      const r = await call<{ schedules: Candidate[] }>({ action: "lookup", name: lookupName, phone: lookupDigits });
-      if (my !== sugSeq.current) return; // 더 늦게 친 글자가 있으면 이 결과는 버림
-      setSugs(r.ok ? r.data.schedules ?? [] : []);
-      setSugState("done");
-    }, 400);
-    return () => clearTimeout(t);
-  }, [lookupReady, lookupName, lookupDigits, call]);
-
-  const pick = (c: Candidate) => {
-    setPicked(c);
-    if (c.customerName) setCustomerName(c.customerName);
-    if (c.customerPhone) setCustomerPhone(fmtPhoneNumber(c.customerPhone));
-    setFormErr(null);
-  };
-  // 고른 일정의 금액 — 누르면 금액 칸에 들어감 (페이백은 건마다 달라 안 보여 줌)
-  const amountChips = useMemo(() => {
-    if (!picked) return [] as [string, number][];
-    const out: [string, number][] = [];
-    if (picked.total > 0) out.push(["현장 결제", picked.total]);
-    if (picked.balance > 0 && picked.balance !== picked.total) out.push(["잔금", picked.balance]);
-    if (picked.deposit > 0) out.push(["예약금", picked.deposit]);
-    if (picked.deposit > 0 && picked.balance > 0) out.push(["예약금+잔금", picked.deposit + picked.balance]);
-    return out;
-  }, [picked]);
+  const phoneDigits = customerPhone.replace(/\D/g, "");
 
   // 세금계산서 — 사업자등록증 첨부 (선택). 고르면 바로 올리고, 신청할 때 신청에 붙임
   const [cert, setCert] = useState<TaxFile | null>(null);
@@ -237,10 +196,9 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
 
   const resetForm = () => {
     dropCert(cert); setCert(null);
-    setPicked(null); setSugs([]); setSugState("idle");
     setCustomerName(""); setCustomerPhone(""); setAmount("");
     setPurpose("income"); setSelfIssue(false); setTaxFree(false); setReceiptNumber(""); setNumTouched(false);
-    setWriteDate(""); setDateTouched(false); setItemName(""); setItemTouched(false); setChargeType("receipt"); setSubBizNumber("");
+    setWriteDate(""); setDateTouched(false); setItemName(""); setChargeType("receipt"); setSubBizNumber("");
     setBizNumber(""); setBizName(""); setCeoName(""); setEmailId(""); setEmailHost(""); setBizAddress(""); setBizType(""); setBizItem("");
     setBankName(""); setAccountNumber(""); setAccountHolder("");
     setMemo(""); setFormErr(null);
@@ -257,15 +215,9 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   // ── 홈택스 모양 폼에 보여 줄 값 ──
   // 발급수단번호: 자진발급이면 국세청 지정번호, 직접 안 고쳤으면 소득공제는 고객 연락처와 같은 번호
   const receiptValue = selfIssue ? "010-000-1234" : numTouched ? receiptNumber : purpose === "income" ? customerPhone : "";
-  // 작성일자: 직접 안 골랐으면 조회한 일정의 청소 날짜, 없으면 오늘
+  // 작성일자: 직접 안 골랐으면 오늘
   const today = openedAt.slice(0, 10);
-  const writeDateValue = dateTouched ? writeDate : picked && /^\d{4}-\d{2}-\d{2}/.test(picked.date) ? picked.date.slice(0, 10) : today;
-  // 품목: 직접 안 적었으면 조회한 일정 제목 끝의 시공 종류(…/입주청소)
-  const pickedItem = useMemo(() => {
-    const last = (picked?.title || "").split("/").pop()?.trim() || "";
-    return last && last.length <= 20 && !/[\[\]]/.test(last) ? last : "";
-  }, [picked]);
-  const itemValue = itemTouched ? itemName : pickedItem;
+  const writeDateValue = dateTouched ? writeDate : today;
   const email = emailId.trim() || emailHost.trim() ? `${emailId.trim()}@${emailHost.trim()}` : "";
   // 이메일 앞 칸에 주소를 통째로 붙여 넣으면 @ 에서 나눔
   const typeEmailId = (v: string) => {
@@ -274,23 +226,21 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
   };
   const split = taxSplit(parseAmount(amount), mode === "cash_receipt" && taxFree);
 
-  // 같은 일정(안 골랐으면 같은 연락처)·같은 종류로 본사 확인 중인 신청 — 다시 넣으면 그 신청이 바뀜 (서버 규칙과 같은 안내)
-  const openSame = picked
-    ? findOpenRequest(picked.requests, picked.id, type)
-    : lookupDigits.length >= 9
-      ? requests.find((r) => r.status === "requested" && r.type === type && r.customerPhone === lookupDigits)
-      : undefined;
+  // 같은 연락처·같은 종류로 본사 확인 중인 내 신청 — 다시 넣으면 그 신청이 바뀜 (서버 규칙과 같은 안내)
+  const openSame = phoneDigits.length >= 9
+    ? requests.find((r) => r.status === "requested" && r.type === type && r.customerPhone === phoneDigits)
+    : undefined;
 
   const submit = async () => {
     if (sending) return;
     if (certBusy) { setFormErr("사업자등록증을 올리는 중이에요 — 잠시만 기다려 주세요"); return; }
     if (type === "tax_invoice" && !writeDateValue) { setFormErr("작성일자를 골라 주세요"); return; }
     const raw = {
-      scheduleId: picked?.id ?? "", // 조회해서 고른 일정 (없으면 서버가 이름·연락처로 찾음)
+      // 일정은 안 고름 — 서버가 이름·연락처로 찾아 붙임
       type, customerName, customerPhone, amount, purpose,
       receiptNumber: receiptValue, selfIssue, taxFree,
       bizNumber, subBizNumber, bizName, ceoName, email, bizAddress, bizType, bizItem,
-      writeDate: writeDateValue, itemName: itemValue, chargeType,
+      writeDate: writeDateValue, itemName, chargeType,
       bizCert: type === "tax_invoice" ? cert ?? undefined : undefined,
       bankName, accountNumber, accountHolder, memo,
     };
@@ -352,7 +302,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
     <input
       type="text"
       value={customerName}
-      onChange={(e) => { setCustomerName(e.target.value.slice(0, 60)); setPicked(null); }}
+      onChange={(e) => setCustomerName(e.target.value.slice(0, 60))}
       placeholder="예약한 분 이름"
       className={ht ? HT_INPUT : inputCls}
     />
@@ -363,70 +313,10 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
       inputMode="numeric"
       autoComplete="off"
       value={customerPhone}
-      onChange={(e) => { setCustomerPhone(e.target.value.replace(/[^\d\- ]/g, "").slice(0, 16)); setPicked(null); }}
+      onChange={(e) => setCustomerPhone(e.target.value.replace(/[^\d\- ]/g, "").slice(0, 16))}
       placeholder="010-0000-0000"
       className={ht ? HT_INPUT : inputCls}
     />
-  );
-  // 이름·연락처로 조회된 일정 (누르면 채워지고 그 일정에 붙음)
-  const lookupBox = picked ? (
-    <div className="rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-2 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-bold text-blue-700">이 일정에 연결돼요</span>
-        <button type="button" onClick={() => setPicked(null)} className="shrink-0 text-blue-500">다시 찾기</button>
-      </div>
-      <div className="mt-0.5 text-gray-800">{dayLabel(picked.date)} <span className="text-gray-500">· {picked.team || "미배정"}</span></div>
-      <div className="text-gray-600 break-words">{picked.title || "(제목 없음)"}</div>
-      {picked.requests.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-1">
-          {picked.requests.map((r) => (
-            <span key={r.id} className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${statusCls(r.status)}`}>
-              {taxTypeLabel(r.type)} {taxStatusLabel(r.status, r.type)}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  ) : sugState === "idle" ? (
-    <div className="text-[11px] text-gray-400 leading-relaxed break-keep">
-      이름이나 연락처를 적으면 {scope === "all" ? "일정이" : "내 일정이"} 조회돼요. 누르면 채워지고 본사 세무조회에 연결돼요.
-    </div>
-  ) : (
-    <div className="space-y-1.5">
-      <div className="text-[11px] text-gray-500">
-        {sugState === "loading" && sugs.length === 0
-          ? "일정을 조회하는 중…"
-          : sugs.length > 0
-            ? `조회된 ${scope === "all" ? "일정" : "내 일정"} ${sugs.length}건 — 누르면 채워져요`
-            : `조회되는 ${scope === "all" ? "일정이" : "내 일정이"} 없어요. 그대로 적어서 신청해도 돼요.`}
-      </div>
-      {sugs.map((c) => (
-        <button
-          key={c.id}
-          type="button"
-          onClick={() => pick(c)}
-          className="w-full text-left rounded-lg border border-gray-200 bg-white px-2.5 py-2 active:bg-gray-50"
-        >
-          <div className="flex items-center justify-between gap-2 text-sm">
-            <span className="min-w-0 truncate">
-              <span className="font-bold text-gray-900">{c.customerName || "(이름 없음)"}</span>
-              {c.customerPhone && <span className="ml-1.5 text-xs text-gray-600">{fmtPhoneNumber(c.customerPhone)}</span>}
-            </span>
-            <span className="shrink-0 text-xs font-semibold text-gray-700">{dayLabel(c.date)}</span>
-          </div>
-          <div className="mt-0.5 text-[11px] text-gray-500 truncate">{c.title || "(제목 없음)"}</div>
-          {c.requests.length > 0 && (
-            <div className="mt-1 flex flex-wrap gap-1">
-              {c.requests.map((r) => (
-                <span key={r.id} className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${statusCls(r.status)}`}>
-                  {taxTypeLabel(r.type)} {taxStatusLabel(r.status, r.type)}
-                </span>
-              ))}
-            </div>
-          )}
-        </button>
-      ))}
-    </div>
   );
   // 금액 칸 (현금영수증 '총 거래금액' · 세금계산서 품목 '합계' · 페이백 금액)
   const amountInput = (
@@ -439,26 +329,11 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
       className={ht ? `${HT_INPUT} text-right font-semibold` : `${inputCls} pr-9 text-right font-semibold`}
     />
   );
-  // 조회한 일정의 금액 — 누르면 금액 칸에 들어감
-  const amountChipRow = amountChips.length > 0 && (
-    <div className="flex flex-wrap gap-1.5">
-      {amountChips.map(([label, n]) => (
-        <button
-          key={label}
-          type="button"
-          onClick={() => setAmount(n.toLocaleString("ko-KR"))}
-          className={`px-2 py-1 rounded-full text-[11px] border ${parseAmount(amount) === n ? "bg-blue-50 border-blue-400 text-blue-700 font-semibold" : "bg-white border-gray-300 text-gray-600"}`}
-        >
-          {label} {n.toLocaleString("ko-KR")}
-        </button>
-      ))}
-    </div>
-  );
   const notices = (
     <>
       {openSame && (
         <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">
-          {picked ? "이 일정에" : "이 연락처로"} 본사 확인 중인 {taxTypeLabel(type)} 신청({won(openSame.amount)})이 있어요. 다시 신청하면 그 신청이 새 내용으로 바뀌어요.
+          이 연락처로 본사 확인 중인 {taxTypeLabel(type)} 신청({won(openSame.amount)})이 있어요. 다시 신청하면 그 신청이 새 내용으로 바뀌어요.
         </div>
       )}
       {formErr && <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg p-2">{formErr}</div>}
@@ -533,7 +408,6 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
               <HtRow label="고객 이름" required>{nameInput}</HtRow>
               <HtRow label="고객 연락처" required>{phoneInput}</HtRow>
             </HtTable>
-            {lookupBox}
 
             <HtSection>거래정보 등록</HtSection>
             <HtTable>
@@ -584,7 +458,6 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
               </HtRow>
               <HtRow label="총 거래금액" required>
                 {amountInput}
-                {amountChipRow}
               </HtRow>
               <HtRow label="공급가액"><span className="text-[15px] text-gray-900">{num(split.supply)}</span></HtRow>
               <HtRow label="부가세"><span className="text-[15px] text-gray-900">{num(split.vat)}</span></HtRow>
@@ -618,7 +491,6 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
               <HtRow label="고객 이름" required>{nameInput}</HtRow>
               <HtRow label="고객 연락처" required>{phoneInput}</HtRow>
             </HtTable>
-            {lookupBox}
 
             <div className="pt-1.5">
               <HtTable tone="red" side="공급자">
@@ -738,7 +610,7 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                     className={HT_INPUT}
                   />
                   <div className="text-[11px] text-gray-500 leading-snug break-keep">
-                    ⓘ 작성일자는 공급 연월일을 의미함{!dateTouched && picked ? " — 청소한 날로 넣었어요" : ""}
+                    ⓘ 작성일자는 공급 연월일을 의미함 (청소한 날)
                   </div>
                 </HtRow>
                 <HtRow label="비고">
@@ -767,8 +639,8 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                   <input
                     key="i"
                     type="text"
-                    value={itemValue}
-                    onChange={(e) => { setItemTouched(true); setItemName(e.target.value.slice(0, 60)); }}
+                    value={itemName}
+                    onChange={(e) => setItemName(e.target.value.slice(0, 60))}
                     placeholder="예) 입주청소"
                     className={HT_INPUT}
                   />,
@@ -777,7 +649,6 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
               <HtCols cols="1.2fr 1fr 0.9fr" head>{["합계", "공급가액", "세액"]}</HtCols>
               <HtCols cols="1.2fr 1fr 0.9fr">{[<div key="a" className="w-full">{amountInput}</div>, num(split.supply), num(split.vat)]}</HtCols>
             </HtTable>
-            {amountChipRow}
 
             <div className="flex items-center justify-end gap-1.5 text-[14px] text-gray-900">
               <span>이 금액을 (</span>
@@ -809,7 +680,6 @@ export default function TaxTab({ user, active }: { user: User; active: boolean }
                   {phoneInput}
                 </div>
               </div>
-              {lookupBox}
             </div>
 
             <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-3">
