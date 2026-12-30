@@ -249,7 +249,8 @@ export async function addUnassignedSchedule(data: { title: string; date: string;
   return res.json();
 }
 
-export async function updateSchedule(id: string, data: Partial<Schedule>): Promise<Schedule> {
+// noteCleared — 본문을 직접 전부 지우고 저장할 때만 true (서버는 이 표시가 없으면 본문 있던 일정의 빈 값 저장을 무시함)
+export async function updateSchedule(id: string, data: Partial<Schedule> & { noteCleared?: boolean }): Promise<Schedule> {
   const res = await safeFetch(`${BASE}/api/schedules/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },

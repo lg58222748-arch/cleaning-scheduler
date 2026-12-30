@@ -433,7 +433,8 @@ export async function unassignSchedule(scheduleId: string): Promise<Schedule | n
   return rowToSchedule(data);
 }
 
-export async function updateSchedule(id: string, input: Partial<Schedule>): Promise<Schedule | null> {
+// noteCleared — 상세 화면에서 본문을 받아 보여 준 뒤 사람이 직접 전부 지우고 저장했다는 표시 (아래 '빈 값 덮어쓰기 차단'을 이때만 풂)
+export async function updateSchedule(id: string, input: Partial<Schedule> & { noteCleared?: boolean }): Promise<Schedule | null> {
   // 예약금 계좌는 따로 저장 — 컬럼이 아직 없어도 제목·본문 등 나머지 저장은 그대로 되게
   if (input.depositAccount !== undefined) {
     const v = input.depositAccount === "corp" || input.depositAccount === "personal" ? input.depositAccount : null;
@@ -454,6 +455,11 @@ export async function updateSchedule(id: string, input: Partial<Schedule>): Prom
     const incoming = sanitizeNote(input.note);
     if (incoming.trim()) {
       update.note = incoming;
+    } else if (input.noteCleared === true) {
+      // 사람이 직접 지운 것 — 지움 (대표님 2026-12-30 "내용 삭제하고 저장 누르는데 내용 삭제가 안된다").
+      // 이 표시는 상세 화면이 본문을 받은 뒤 전부 지우고 저장할 때만 옴 (ScheduleDetail noteWiped — 저장 전에 한 번 물음).
+      // 표시 없이 오는 빈 값은 아래에서 그대로 막힘.
+      update.note = "";
     } else {
       // 데이터 보호: 기존 본문(예약 내용)이 있는데 빈 값으로 덮어쓰려는 요청은 무시한다.
       // 목록 조회에서 본문을 빼고 받기 때문에, 본문을 못 받은 화면이 실수로 빈 값을 보내도

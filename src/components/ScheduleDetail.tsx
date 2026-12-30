@@ -176,6 +176,11 @@ export default function ScheduleDetail({
   const [noteLoadFailed, setNoteLoadFailed] = useState(false);
   const noteChangedRef = useRef(false);
   noteChangedRef.current = noteChanged;
+  // 본문을 받은 뒤 사람이 직접 전부 지웠는지 — 저장할 때 한 번 묻고, 서버엔 noteCleared 표시를 같이 보냄.
+  //   서버는 본문이 있던 일정에 빈 값이 오면 무시함(본문 못 받은 화면의 실수 방지) → 직접 지운 것까지 안 지워졌음
+  //   (대표님 2026-12-30 "내용 삭제하고 저장 누르는데 내용 삭제가 안된다"). 표시는 이 조건일 때만 보낼 것.
+  const noteWiped = noteChanged && noteLoaded && !noteText.trim() && !!(schedule.note || "").trim();
+  const NOTE_WIPE_ASK = "내용을 모두 지우고 저장할까요?\n\n지운 내용은 되돌릴 수 없습니다.";
   const aliveRef = useRef(true);
   useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
 
@@ -1233,13 +1238,16 @@ export default function ScheduleDetail({
           )}
           {mode === "assign" && canAssignMember && (
             <button
-              onClick={() => {
+              onClick={async () => {
                 if (!assignMemberId || !onAssign) return;
                 // 미입금 일정은 배정 차단 (이중 방어 — 위 UI 도 disabled 상태)
                 if (titleText.includes("/미입금")) {
                   showAlert("미입금 일정은 배정할 수 없습니다.\n먼저 입금확인 후 배정해주세요.");
                   return;
                 }
+
+                // 본문을 전부 지운 채 배정 — 먼저 한 번 물음 (아니오면 아무것도 안 함)
+                if (noteWiped && !(await showConfirm(NOTE_WIPE_ASK))) return;
 
                 // 1) 펜딩 편집(제목/본문) 먼저 로컬 반영 — 부모가 새 제목으로 리스트 렌더하도록
                 const updates: Partial<Schedule> = {};
@@ -1266,7 +1274,7 @@ export default function ScheduleDetail({
                   const patch = { ...updates, id: schedule.id } as Partial<Schedule>;
                   setTimeout(() => {
                     onUpdated?.(patch);
-                    apiUpdateSchedule(schedule.id, updates).catch((err) => {
+                    apiUpdateSchedule(schedule.id, noteWiped ? { ...updates, noteCleared: true } : updates).catch((err) => {
                       console.error("[배정+저장] 서버 동기화 실패:", err);
                     });
                   }, 0);
@@ -1296,7 +1304,9 @@ export default function ScheduleDetail({
             </>
           )}
           <button
-            onClick={() => {
+            onClick={async () => {
+              // 본문을 전부 지우고 저장 — 한 번 묻고(실수로 예약 내용이 날아가지 않게), 서버엔 '직접 지움' 표시를 같이 보냄
+              if (noteWiped && !(await showConfirm(NOTE_WIPE_ASK))) return;
               const updates: Partial<Schedule> = {};
               if (titleText !== schedule.title) { updates.title = titleText; schedule.title = titleText; setEditingTitle(false); }
               if (noteChanged && noteLoaded) { updates.note = noteText; schedule.note = noteText; setNoteChanged(false); }
@@ -1307,7 +1317,7 @@ export default function ScheduleDetail({
                 const patch = { ...updates, id: schedule.id } as Partial<Schedule>;
                 setTimeout(() => {
                   onUpdated?.(patch);
-                  apiUpdateSchedule(schedule.id, updates).catch((err) => {
+                  apiUpdateSchedule(schedule.id, noteWiped ? { ...updates, noteCleared: true } : updates).catch((err) => {
                     console.error("[저장] 서버 동기화 실패:", err);
                   });
                 }, 0);
