@@ -25,7 +25,6 @@ const AssignTab = dynamic(() => import("@/components/AssignTab"), { ssr: false }
 const SearchPanel = dynamic(() => import("@/components/SearchPanel"), { ssr: false });
 const ManageTab = dynamic(() => import("@/components/ManageTab"), { ssr: false });
 const SalesTab = dynamic(() => import("@/components/SalesTab"), { ssr: false });
-const BranchMapSection = dynamic(() => import("@/components/ManageTab").then(m => ({ default: m.BranchMap })), { ssr: false });
 import { sbClient } from "@/lib/supabase-client";
 import {
   createMember,
@@ -63,7 +62,7 @@ import { useAccountGuard, requestAccountCheck, type RevokedReason } from "@/lib/
 import { compareScheduleOrder } from "@/lib/scheduleOrder";
 import { ko } from "date-fns/locale";
 
-type TabMode = "calendar" | "manage" | "assign" | "members" | "sales" | "area" | "reviews" | "tax";
+type TabMode = "calendar" | "manage" | "assign" | "members" | "sales" | "reviews" | "tax";
 
 // 현장팀 추가 열람 허용 — "보는 사람 username" → 추가로 보이는 담당자 이름들.
 // 단방향: 이재준은 포장이사 일정까지 보이지만, 포장이사 계정에는 이재준 일정이 안 보임.
@@ -1614,11 +1613,6 @@ export default function Home() {
           </div>
         )}
 
-        {/* 활동범위 탭 */}
-        <div className="h-full overflow-hidden relative" style={{ display: activeTab === "area" ? "block" : "none" }}>
-          <BranchMapSection allUsers={allUsers.filter(u => u.role === "field" || u.role === "scheduler").map(u => ({ id: u.id, name: u.name, role: u.role, address: u.address, branch: u.branch }))} isAdmin={role === "ceo" || role === "admin"} currentUserId={currentUser.id} />
-        </div>
-
         {/* 사용자 탭 */}
         <div className="h-full overflow-y-auto" style={{ display: activeTab === "members" ? "block" : "none" }}>
           <div className="p-3 space-y-2 pb-20">
@@ -1889,7 +1883,7 @@ export default function Home() {
       <nav data-bottom-nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 z-40" style={{ paddingBottom: "var(--safe-bottom)" }}>
         <div className="flex items-center justify-around h-14 max-w-lg mx-auto">
           {/* 탭 순서 — 2026-12-29 대표님: "관리가 제일 오른쪽으로 가야지 — 영업 배정 달력 세무 후기 사용자 관리 순서로"
-              (활동범위는 말씀에 없어서 앞서 정한 대로 관리 바로 앞에 둠. 처음엔 "후기 세무 오른쪽으로"를 관리 뒤로 읽어 잘못 옮겼었음) */}
+              (활동범위 탭은 2026-12-30 대표님 "그냥 활동범위 지도 없애 쓸모없을듯" 으로 뺌 — 지도·네이버 지도 SDK 도 같이 뺌, 다시 넣지 말 것) */}
           {/* 영업 */}
           {canSales && (
             <button
@@ -1974,20 +1968,6 @@ export default function Home() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "members" ? 2.5 : 1.5} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
             <span className="text-[10px] font-medium">사용자</span>
-          </button>
-
-          {/* 활동범위 — 2026-12-29 대표님: "활동범위 관리 앞으로 옮겨" → 관리 바로 앞 */}
-          <button
-            onClick={() => switchTab("area")}
-            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full ${
-              activeTab === "area" ? "text-blue-500" : "text-gray-400"
-            }`}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "area" ? 2.5 : 1.5} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={activeTab === "area" ? 2.5 : 1.5} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
-            <span className="text-[10px] font-medium">활동범위</span>
           </button>
 
           {/* 관리 */}
