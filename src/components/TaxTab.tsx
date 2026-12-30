@@ -928,12 +928,13 @@ export default function TaxTab({ user, active, initialType }: { user: User | nul
                 </div>
               </HtRow>
               <HtRow label="비고">
-                <input
-                  type="text"
+                <textarea
                   value={memo}
                   onChange={(e) => setMemo(e.target.value.slice(0, 300))}
+                  rows={3}
                   placeholder="본사에 전할 말도 여기에"
-                  className={HT_INPUT}
+                  data-tax-note
+                  className={`${HT_INPUT} resize-none leading-snug`}
                 />
               </HtRow>
               <HtCols cols="1fr 1fr 1fr" head>{["합계금액", "공급가액", "세액"]}</HtCols>
